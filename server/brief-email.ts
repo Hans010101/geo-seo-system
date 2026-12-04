@@ -28,16 +28,32 @@ const TREND: Record<string, [string, string]> = {
 const LEVEL: Record<string, string> = { P1: RED, P2: "#b7791f", P3: BLUE };
 const SOURCE: Record<string, string> = { 媒体: BLUE, 公众号: GOOD, 网帖: MUTED };
 
-function chartUrl(config: unknown, w: number, h: number) {
-  return `https://quickchart.io/chart?w=${w}&h=${h}&devicePixelRatio=2&bkg=white&c=${encodeURIComponent(JSON.stringify(config))}`;
+function chartUrl(config: unknown, w: number, h: number, compact = false) {
+  const code = compact ? jsLiteral(config) : JSON.stringify(config);
+  return `https://quickchart.io/chart?w=${w}&h=${h}&devicePixelRatio=2&bkg=white&c=${encodeURIComponent(code)}`;
+}
+
+/**
+ * QuickChart reads the config as JavaScript, so bare keys and single quotes are fine — and neither is
+ * percent-encoded, which keeps the URL about 40% shorter than JSON.
+ */
+function jsLiteral(v: unknown): string {
+  if (typeof v === "string") return `'${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(jsLiteral).join(",")}]`;
+  return `{${Object.entries(v).filter(([, x]) => x !== undefined)
+    .map(([k, x]) => `${/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)}:${jsLiteral(x)}`).join(",")}}`;
 }
 
 const AXIS = { fontColor: MUTED, fontSize: 10 };
 const GRID = { color: "#ecebe8", zeroLineColor: "#ecebe8" };
 
-/** TRX 24h line with 高 / 低 / 最新 labelled, like the sample. */
-function trxChart(series: [number, number][]) {
-  const vals = series.map(p => Number(p[1].toFixed(5)));
+/**
+ * TRX 24h line with 高 / 低 / 最新 labelled, like the sample. `compact` (Notion, whose image URLs
+ * are capped at 2000 characters) rounds to 4 decimals and labels the axis by hour only.
+ */
+export function trxChart(series: [number, number][], compact = false) {
+  const vals = series.map(p => Number(p[1].toFixed(compact ? 4 : 5)));
   const hi = vals.indexOf(Math.max(...vals));
   const lo = vals.indexOf(Math.min(...vals));
   const last = vals.length - 1;
@@ -45,7 +61,7 @@ function trxChart(series: [number, number][]) {
   return chartUrl({
     type: "line",
     data: {
-      labels: series.map(p => hhmm(p[0])),
+      labels: series.map(p => (compact ? hhmm(p[0]).slice(0, 2) : hhmm(p[0]))),
       datasets: [
         { data: vals, borderColor: RED, backgroundColor: "rgba(200,32,42,0.08)", fill: true, pointRadius: 0, borderWidth: 2.2, lineTension: 0 },
         {
@@ -67,13 +83,13 @@ function trxChart(series: [number, number][]) {
         yAxes: [{ ticks: { ...AXIS, maxTicksLimit: 5 }, gridLines: GRID }],
       },
     },
-  }, 560, 244)
+  }, 560, 244, compact)
     // QuickChart evaluates function strings; inject the label formatter after JSON encoding.
-    .replace(encodeURIComponent('"__FMT__"'), encodeURIComponent(
+    .replace(encodeURIComponent(compact ? "'__FMT__'" : '"__FMT__"'), encodeURIComponent(
       `function(v,ctx){var n=${JSON.stringify(names)};return v===null?'':(n[ctx.dataIndex]+' '+v.toFixed(4));}`));
 }
 
-function spark(series: [number, number][], up: boolean) {
+export function spark(series: [number, number][], up: boolean) {
   const c = up ? GOOD : RED;
   return chartUrl({
     type: "line",
@@ -82,7 +98,7 @@ function spark(series: [number, number][], up: boolean) {
   }, 220, 64);
 }
 
-function trendChart(kind: "bar" | "line", days: string[], sets: { name: string; values: number[]; color: string }[], unit = "", h = 140) {
+export function trendChart(kind: "bar" | "line", days: string[], sets: { name: string; values: number[]; color: string }[], unit = "", h = 140, compact = false) {
   return chartUrl({
     type: kind,
     data: {
@@ -101,7 +117,7 @@ function trendChart(kind: "bar" | "line", days: string[], sets: { name: string; 
         yAxes: [{ ticks: { ...AXIS, beginAtZero: true, maxTicksLimit: 4, callback: unit ? `__UNIT__` : undefined }, gridLines: GRID }],
       },
     },
-  }, 260, h).replace(encodeURIComponent('"__UNIT__"'), encodeURIComponent(`function(v){return v+'${unit}';}`));
+  }, 260, h, compact).replace(encodeURIComponent(compact ? "'__UNIT__'" : '"__UNIT__"'), encodeURIComponent(`function(v){return v+'${unit}';}`));
 }
 
 const heading = (text: string) =>

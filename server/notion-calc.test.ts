@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { BriefData } from "./brief";
 import {
-  briefBlocks, chunks, databaseSchema, dueSnapshotHour, feedBlock, isCompetitorItem, pageProperties, snapshotBlocks, t,
-  type FeedRow,
+  DOC_ORDER, briefBlocks, childPage, chunks, dueSnapshotHour, feedBlock, feedBlocks, isCompetitorItem, snapshotBlocks, t,
+  type Block, type FeedRow,
 } from "./notion-calc";
 import { NotionClient, normalizePageId } from "./notion-sync";
 
@@ -25,22 +26,41 @@ describe("notion blocks", () => {
     expect(t("ok", { url: "https://a.b/c" }).text.link).toEqual({ url: "https://a.b/c" });
   });
 
-  it("builds the database and page properties", () => {
-    const schema = databaseSchema("p1") as { properties: { 类型: { select: { options: { name: string }[] } } } };
-    expect(schema.properties.类型.select.options.map(o => o.name)).toEqual(["早报", "晚报", "行业信息流", "竞品与价格"]);
-    const props = pageProperties("2026-12-04", "competitor") as { 名称: { title: Rich[] }; 日期: { date: { start: string } } };
-    expect(props.名称.title[0].text.content).toBe("2026-12-04 竞品与价格");
-    expect(props.日期.date.start).toBe("2026-12-04");
+  it("builds plain child pages; each day holds the four documents in a fixed order", () => {
+    expect(DOC_ORDER).toEqual(["am", "pm", "industry", "competitor"]);
+    const page = childPage("p1", "2026-12-04") as { parent: { page_id: string }; properties: { title: { title: Rich[] } } };
+    expect(page.parent.page_id).toBe("p1");
+    expect(page.properties.title.title[0].text.content).toBe("2026-12-04");
   });
 
-  it("formats a feed line with time, tag, stars, linked summary, sources and the TRON note", () => {
+  it("formats a feed line: plain summary, link only on the source, colored tag, stars only for 4–5", () => {
     const line = feedBlock(row(), "industry");
     expect(line.type).toBe("bulleted_list_item");
-    expect(textOf(line)).toBe("10:05 【稳定币与支付】★★★★ Tether 冻结 70 亿美元 USDT　Odaily 等 3 家　TRON：涉及 TRON 上 USDT");
+    expect(textOf(line)).toBe("10:05   稳定币与支付  ★★★★ Tether 冻结 70 亿美元 USDT　Odaily 等 3 家　TRON：涉及 TRON 上 USDT");
     const rich = (line.bulleted_list_item as { rich_text: Rich[] }).rich_text;
-    expect(rich.find(r => r.text.content.startsWith("Tether"))?.text.link?.url).toBe("https://www.odaily.news/zh-CN/newsflash/1");
+    const linked = rich.filter(r => r.text.link);
+    expect(linked.map(r => r.text.content)).toEqual(["Odaily 等 3 家"]);
+    expect(linked[0].text.link?.url).toBe("https://www.odaily.news/zh-CN/newsflash/1");
+    expect(rich.find(r => r.text.content === " 稳定币与支付 ")?.annotations?.color).toBe("green_background");
+    expect(rich.find(r => r.text.content.startsWith("Tether"))?.annotations).toEqual({ bold: true, color: "yellow_background" });
+    expect(textOf(feedBlock(row({ importance: 3, tron: 0 }), "industry"))).not.toContain("★");
     // On the competitor page the tag is the player, not the category.
-    expect(textOf(feedBlock(row(), "competitor"))).toContain("【Tether】");
+    expect(textOf(feedBlock(row(), "competitor"))).toContain(" Tether ");
+  });
+
+  it("puts a time-of-day heading before each new section of the feed", () => {
+    const day = BJ("2026-12-04T00:00:00");
+    const rows = [
+      row({ id: "y", publishedAt: BJ("2026-12-03T23:50:00") }), row({ id: "a", publishedAt: BJ("2026-12-04T01:00:00") }),
+      row({ id: "b", publishedAt: BJ("2026-12-04T13:00:00") }),
+    ];
+    const first = feedBlocks(rows, "industry", day, -1);
+    expect(first.blocks.map(b => b.type)).toEqual(["heading_3", "bulleted_list_item", "bulleted_list_item", "heading_3", "bulleted_list_item"]);
+    expect(textOf_(first.blocks[0])).toContain("凌晨");
+    expect(textOf_(first.blocks[3])).toContain("下午");
+    expect(first.segment).toBe(2);
+    // A later batch still in the afternoon adds no heading.
+    expect(feedBlocks([row({ publishedAt: BJ("2026-12-04T14:00:00") })], "industry", day, 2).blocks.map(b => b.type)).toEqual(["bulleted_list_item"]);
   });
 
   it("routes only competitor-tagged items to the competitor page", () => {
@@ -49,27 +69,40 @@ describe("notion blocks", () => {
     expect(isCompetitorItem(row({ entities: "not json" }))).toBe(false);
   });
 
-  it("lays out a brief: verdict, kpis, events with sources, industry, outlook", () => {
-    const blocks = briefBlocks({
+  it("lays out a brief like the email: verdict, KPI cards, market, industry, events, trends, outlook", () => {
+    const series = Array.from({ length: 25 }, (_, i) => [BJ("2026-12-03T09:00:00") + i * 3_600_000, 0.29 - i * 0.0004] as [number, number]);
+    const brief = {
       id: "2026-12-04-am", kind: "am", title: "TRON 舆情早报", dateLabel: "2026年12月4日 周五",
-      windowStart: BJ("2026-12-03T17:18:00"), windowEnd: BJ("2026-12-04T09:18:00"),
-      verdict: { level: "关注", change: "升", lead: "WLFI 纠纷为主线", points: ["要点一"] },
+      windowStart: BJ("2026-12-03T17:18:00"), windowEnd: BJ("2026-12-04T09:18:00"), generatedAt: 0, nextLabel: "",
+      verdict: { level: "关注", change: "降", lead: "WLFI 纠纷为主线", points: ["币市暴跌：约 22 条", "零散"] },
       kpis: { high: 0, highPrev: 0, medium: 9, mediumPrev: 7, negative: 20, negativePrev: 15, relevant: 40, published: 50, publishedPrev: 45, positive: 5, positivePrev: 4 },
-      market: { trx: { price: 0.3, change24h: 1 }, note: "TRX 抗跌", coinsNote: "" },
-      events: [{ level: "P2", title: "WLFI 纠纷", trend: "up", count: 70, prevCount: 13, happened: "发文指控", view: "双方纠纷",
-        unconfirmed: "", escalate: "监管介入", next: "看回应", sources: [{ kind: "媒体", label: "报道一", url: "https://x.y/1" }] }],
-      others: [{ label: "正面", text: "零散" }], outlook: "继续发酵", asks: [],
-      industry: { macro: [{ label: "纳斯达克", value: "24,130", change: "+2.31%" }], items: [{ summary: "行业一", categoryLabel: "监管政策", source: "Odaily", url: "https://o/1", tron: 0, tronNote: "" }] },
-    });
+      market: { trx: { price: 0.2823, change24h: -3.16, series }, benchmark24h: -4.62, excess24h: 1.46, note: "", coinsNote: "",
+        coins: [{ symbol: "JST", name: "JST", price: 0.03, change24h: 1.2, series }] },
+      events: [{ key: "k", short: "s", level: "P2", title: "WLFI 纠纷", trend: "up", count: 70, prevCount: 13, state: "双方对峙", escalate: "监管介入",
+        happened: "发文指控", view: "双方纠纷", unconfirmed: "", next: "看回应", ids: [], sources: [{ kind: "媒体", label: "报道一", url: "https://x.y/1" }] }],
+      others: [{ label: "正面", text: "零散" }], outlook: "继续发酵", asks: [], model: "m",
+      trends: { days: ["11-28", "11-29", "11-30", "12-01", "12-02", "12-03", "12-04"], published: [1, 2, 3, 4, 5, 6, 7],
+        negativeShare: [10, 11, 12, 13, 14, 15, 16], medium: [1, 1, 2, 2, 3, 3, 4], geoDoubao: [5, 5, 5, 5, 5, 5, 5], geoDeepseek: [4, 4, 4, 4, 4, 4, 4] },
+      industry: { total: 1, macro: [{ label: "纳斯达克", value: "24,130", change: "+2.31%", dir: "up" }],
+        items: [{ summary: "行业一", categoryLabel: "监管政策", source: "Odaily", url: "https://o/1", tron: 1, tronNote: "" }] },
+    } as unknown as BriefData;
+    const blocks = briefBlocks(brief);
     const texts = blocks.map(textOf_);
-    expect(texts[1]).toBe("关注 · 升　WLFI 纠纷为主线");
-    expect(texts).toContain("P2 · WLFI 纠纷（70 条，上期 13，升）");
-    expect(texts).toContain("发生了什么：发文指控");
-    expect(texts.some(x => x.startsWith("未证实"))).toBe(false); // empty fields are left out
-    expect(texts).toContain("媒体　报道一");
-    expect(texts).toContain("纳斯达克 24,130 +2.31%");
-    expect(texts).toContain("【监管政策】行业一　Odaily");
-    expect(texts.at(-1)).toBe("继续发酵");
+    expect(blocks[1].type).toBe("callout");
+    expect((blocks[1].callout as { color: string }).color).toBe("yellow_background");
+    expect(texts[1]).toBe("关注 · 较上期降\nWLFI 纠纷为主线");
+    expect(((blocks[1].callout as { children: Block[] }).children).map(textOf_)).toEqual(["币市暴跌：约 22 条", "零散"]);
+    expect(blocks[2].type).toBe("column_list"); // the four KPI cards
+    expect(texts).toEqual(expect.arrayContaining(["市场走势", "行业动态", "事件追踪", "其他动态", "舆情趋势（近 7 日）"]));
+    expect(texts).toContain(" P2  WLFI 纠纷　70 条（上期 13）　▲ 升温");
+    expect(texts).toContain("发生了什么　发文指控");
+    expect(texts).toContain("今天看什么　看回应");
+    expect(texts.some(x => x.startsWith("还没确认"))).toBe(false); // empty fields are left out
+    expect(texts).toContain(" 媒体   报道一");
+    expect(texts.at(-1)).toBe("今日预判\n继续发酵");
+    // Every chart fits Notion's 2000-character URL limit, so none is dropped.
+    const images = JSON.stringify(blocks).match(/"type":"image"/g) || [];
+    expect(images).toHaveLength(5);
   });
 
   it("renders the data snapshot as tables", () => {
@@ -78,7 +111,7 @@ describe("notion blocks", () => {
       chains: [{ label: "TRON", stablecoins: 8.2e10, stableShare: 29.4, stable7d: -0.5, usdt: 7.9e10, usdtShare: 42.1, fees24h: 1.2e6, token: "TRX", token7d: 1, token30d: 2 }],
       issuers: [{ label: "Tether · USDT 总量", value: 1.8e11, change7d: null, change30d: -2 }],
     });
-    expect(textOf(blocks[0])).toBe("09:00 数据快照");
+    expect(textOf(blocks[0])).toBe("📊 09:00 数据快照");
     const tables = blocks.filter(b => b.type === "table") as { table: { children: { table_row: { cells: Rich[][] } }[] } }[];
     expect(tables).toHaveLength(3);
     expect(tables[0].table.children[1].table_row.cells.map(c => c[0].text.content)).toEqual(["TRX", "$0.2996", "-0.34%", "+1.20%"]);
@@ -123,7 +156,7 @@ describe("notion client", () => {
     }) as unknown as typeof fetch;
     const client = new NotionClient("secret", 10, fetcher);
     const blocks = Array.from({ length: 230 }, () => feedBlock(row(), "industry"));
-    expect(await client.createPage("db-1", "2026-12-04", "industry", blocks)).toBe("page-1");
+    expect(await client.createPage("day-1", "行业信息流", blocks)).toBe("page-1");
     expect(calls.map(c => `${c.method} ${c.url.replace("https://api.notion.com/v1", "")} ${c.body.children?.length}`)).toEqual([
       "POST /pages 100", "PATCH /blocks/page-1/children 100", "PATCH /blocks/page-1/children 30",
     ]);
@@ -138,7 +171,7 @@ describe("notion client", () => {
       return Promise.resolve(new Response(JSON.stringify({ id: "db" }), { status: 200 }));
     }) as typeof fetch;
     try {
-      expect((await new NotionClient("secret").createDatabase("p")).id).toBe("db");
+      expect(await new NotionClient("secret").createPage("p", "2026-12-04")).toBe("db");
     } finally {
       globalThis.fetch = original;
     }
@@ -153,7 +186,7 @@ describe("notion client", () => {
       return new Response("bad", { status: 400 });
     }) as unknown as typeof fetch;
     const client = new NotionClient("secret", 10, fetcher);
-    expect((await client.createDatabase("p")).id).toBe("db");
+    expect(await client.createPage("p", "2026-12-04")).toBe("db");
     await expect(client.append("p", [feedBlock(row(), "industry")])).rejects.toThrow("400");
   });
 });
