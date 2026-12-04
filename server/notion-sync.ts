@@ -79,7 +79,7 @@ class BudgetSpent extends Error {}
 
 export class NotionClient {
   calls = 0;
-  constructor(private token: string, private budget = CALL_BUDGET, private fetcher: typeof fetch = fetch) {}
+  constructor(private token: string, private budget = CALL_BUDGET, private fetcher: typeof fetch = (input, init) => fetch(input, init)) {}
 
   async request<T = Record<string, unknown>>(method: string, path: string, body?: unknown): Promise<T> {
     for (let attempt = 0; ; attempt++) {

@@ -131,6 +131,19 @@ describe("notion client", () => {
     await expect(tight.append("p", blocks)).rejects.toThrow("budget");
   });
 
+  it("calls the global fetch unbound (Workers throws Illegal invocation otherwise)", async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (function (this: unknown) {
+      if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+      return Promise.resolve(new Response(JSON.stringify({ id: "db" }), { status: 200 }));
+    }) as typeof fetch;
+    try {
+      expect((await new NotionClient("secret").createDatabase("p")).id).toBe("db");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
   it("retries a 429 and reports other errors with the status", async () => {
     let n = 0;
     const fetcher = (async () => {
