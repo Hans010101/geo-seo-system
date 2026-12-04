@@ -10,7 +10,7 @@ import { bjDay, bjDayStart } from "./brief-calc";
 import { getCompetitorDashboard } from "./industry-metrics";
 import { priceAt, toSeries } from "./market-calc";
 import {
-  COMPETITORS, DOC_LABEL, DOC_ORDER, MIN_IMPORTANCE, briefBlocks, childPage, chunks, dueSnapshotHour, feedBlocks, isCompetitorItem,
+  COMPETITORS, DOC_LABEL, DOC_ORDER, MIN_IMPORTANCE, briefBlocks, childPage, chunks, dayTitle, dueSnapshotHour, feedBlocks, isCompetitorItem,
   snapshotBlocks, type Block, type DocType, type FeedRow, type PriceRow,
 } from "./notion-calc";
 
@@ -163,7 +163,7 @@ async function dayDocs(client: D1Like, notion: NotionClient, parentId: string, d
   try {
     let dayId = have.get(`day:${day}`);
     if (!dayId) {
-      dayId = await notion.createPage(parentId, day);
+      dayId = await notion.createPage(parentId, dayTitle(day));
       await remember(client, `day:${day}`, dayId, now);
     }
     for (const type of DOC_ORDER) {

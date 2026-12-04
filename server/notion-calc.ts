@@ -54,14 +54,10 @@ export const callout = (emoji: string, ...rich: RichText[]) => textBlock("callou
 export const box = (emoji: string, color: string, rich: RichText[], children: Block[] = []) =>
   textBlock("callout", rich, { icon: { type: "emoji", emoji }, color, ...(children.length ? { children } : {}) });
 export const divider = (): Block => ({ object: "block", type: "divider", divider: {} });
-/** Side-by-side columns (Notion needs at least two; a single one is returned flat). */
-export function columns(...cols: Block[][]): Block[] {
-  const filled = cols.filter(c => c.length);
-  if (filled.length < 2) return filled.flat();
-  return [{ object: "block", type: "column_list", column_list: {
-    children: filled.map(children => ({ object: "block", type: "column", column: { children } })),
-  } }];
-}
+/** Collapsed list item that opens to show its children (keeps long lists short on a phone). */
+export const toggle = (rich: RichText[], children: Block[]) => textBlock("toggle", rich, { children });
+/** A section heading that folds its content away. */
+export const foldHeading = (text: string, children: Block[]) => textBlock("heading_2", [t(text)], { is_toggleable: true, children });
 /** External image (QuickChart); left out when the URL is over Notion's 2000-character limit. */
 export function image(url: string, caption = ""): Block[] {
   if (!safeUrl(url)) return [];
@@ -89,6 +85,12 @@ const pct = (v: number | null | undefined, bold = false): RichText =>
 // ------------------------------------------------------------------ pages
 /** Inside each day page the four documents always sit in this order. */
 export const DOC_ORDER: DocType[] = ["am", "pm", "industry", "competitor"];
+
+/** Day page title, e.g. 「2026-12-04 周五」. */
+export function dayTitle(day: string) {
+  const [y, m, d] = day.split("-").map(Number);
+  return `${day} 周${"日一二三四五六"[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]}`;
+}
 
 /** A plain page under another page: a day page under 「TRON 情报」, or one of the day's documents. */
 export function childPage(parentPageId: string, title: string, children: Block[] = []) {
@@ -124,23 +126,26 @@ export function briefBlocks(b: BriefData, site = "https://trongeo.asia"): Block[
       })),
   ];
 
-  const kpi = (emoji: string, label: string, value: RichText, sub: string) =>
-    [box(emoji, "gray_background", [t(label, { color: "gray" }), br(), value, br(), t(sub, { color: "gray" })])];
-  out.push(...columns(
-    kpi("🚨", "高威胁舆情", t(String(k.high), { bold: true, color: k.high > 0 ? "red" : "default" }), `中威胁 ${k.medium}（昨同时段 ${k.mediumPrev}）`),
-    kpi("👎", "负面舆情", t(String(k.negative), { bold: true }), `昨同时段 ${k.negativePrev} · 相关 ${k.relevant} 条`),
-    kpi("📝", "新发表舆情", t(String(k.published), { bold: true }), `昨同时段 ${k.publishedPrev} · 正面 ${k.positive} 条`),
-    kpi((m?.excess24h ?? 0) >= 0 ? "📈" : "📉", "TRX 相对大盘", pct(m?.excess24h, true), `24h 超额；大盘 ${m?.benchmark24h === null || m?.benchmark24h === undefined ? "—" : `${m.benchmark24h > 0 ? "+" : ""}${m.benchmark24h.toFixed(2)}%`}`),
-  ));
+  // Phones stack Notion columns, so the four KPI cards become one compact box.
+  const bench = m?.benchmark24h;
+  out.push(box("📊", "gray_background", [
+    t("高威胁 ", { color: "gray" }), t(String(k.high), { bold: true, color: k.high > 0 ? "red" : "default" }),
+    t(`　中威胁 ${k.medium}（昨同时段 ${k.mediumPrev}）`, { color: "gray" }), br(),
+    t("负面 ", { color: "gray" }), t(String(k.negative), { bold: true }),
+    t(`　昨同时段 ${k.negativePrev} · 相关 ${k.relevant} 条`, { color: "gray" }), br(),
+    t("新发表 ", { color: "gray" }), t(String(k.published), { bold: true }),
+    t(`　昨同时段 ${k.publishedPrev} · 正面 ${k.positive} 条`, { color: "gray" }), br(),
+    t("TRX 相对大盘 ", { color: "gray" }), pct(m?.excess24h, true),
+    t(`　大盘 ${bench === null || bench === undefined ? "—" : `${bench > 0 ? "+" : ""}${bench.toFixed(2)}%`}`, { color: "gray" }),
+  ]));
 
   if (m) {
     out.push(heading("市场走势"));
-    const coinLines = [
-      para(t("TRX", { bold: true }), t(`　${price(m.trx.price)}　`), pct(m.trx.change24h, true)),
-      ...m.coins.map(c => para(t(c.symbol, { bold: true }), t(`　${price(c.price)}　`), pct(c.change24h))),
-    ];
-    const chart = m.trx.series.length > 1 ? image(trxChart(m.trx.series, true), "TRX 近 24 小时（小时价，USD）") : [];
-    out.push(...columns(chart, coinLines));
+    if (m.trx.series.length > 1) out.push(...image(trxChart(m.trx.series, true), "TRX 近 24 小时（小时价，USD）"));
+    const coins = [{ symbol: "TRX", price: m.trx.price, change24h: m.trx.change24h }, ...m.coins];
+    out.push(para(...coins.flatMap((c, i) => [
+      ...(i ? [br()] : []), t(c.symbol, { bold: true }), t(`　${price(c.price)}　`), pct(c.change24h, i === 0),
+    ])));
   }
 
   const ind = b.industry;
@@ -171,15 +176,15 @@ export function briefBlocks(b: BriefData, site = "https://trongeo.asia"): Block[
       t(`${e.count} 条${e.prevCount !== null ? `（上期 ${e.prevCount}）` : ""}　`, { color: "gray" }),
       t(trendText, { color: trendColor }),
     ));
-    out.push(...columns(
-      e.state ? [box("📍", "gray_background", [t("当前状态", { bold: true, color: "gray" }), br(), t(e.state)])] : [],
-      e.escalate ? [box("⚠️", "orange_background", [t("升级条件", { bold: true, color: "gray" }), br(), t(e.escalate)])] : [],
-    ));
+    if (e.state) out.push(para(t("📍 当前状态　", { bold: true, color: "gray" }), t(e.state)));
+    if (e.escalate) out.push(box("⚠️", "orange_background", [t("升级条件　", { bold: true }), t(e.escalate)]));
     for (const [label, text] of [["发生了什么", e.happened], ["怎么看", e.view], ["还没确认", e.unconfirmed], [next, e.next]] as const) {
       if (text?.trim()) out.push(para(t(`${label}　`, { bold: true, color: "gray" }), t(text)));
     }
-    for (const src of e.sources.filter(x => safeUrl(x.url))) {
-      out.push(para(t(` ${src.kind} `, { color: `${SOURCE[src.kind] || "gray"}_background` }), t("  "), t(src.label, { url: src.url })));
+    const sources = e.sources.filter(x => safeUrl(x.url));
+    if (sources.length) {
+      out.push(toggle([t(`来源（${sources.length}）`, { color: "gray" })], sources.map(src =>
+        para(t(` ${src.kind} `, { color: `${SOURCE[src.kind] || "gray"}_background` }), t("  "), t(src.label, { url: src.url })))));
     }
   });
 
@@ -188,18 +193,17 @@ export function briefBlocks(b: BriefData, site = "https://trongeo.asia"): Block[
     for (const o of b.others) out.push(para(t(`${o.label}　`, { bold: true, color: "gray" }), t(o.text)));
   }
 
+  // 7-day charts sit in a folded heading so the page stays short on a phone.
   const tr = b.trends;
   if (tr?.days?.length) {
     const red = "#c8202a";
-    out.push(heading("舆情趋势（近 7 日）"));
-    out.push(...columns(
-      image(trendChart("bar", tr.days, [{ name: "新发表", values: tr.published, color: red }], "", 140, true), "每日新发表条数（最后一天截至本期）"),
-      image(trendChart("line", tr.days, [{ name: "负面占比", values: tr.negativeShare, color: red }], "%", 156, true), "负面内容占比"),
-    ));
-    out.push(...columns(
-      image(trendChart("bar", tr.days, [{ name: "中威胁", values: tr.medium, color: red }], "", 156, true), "中威胁条数"),
-      image(trendChart("line", tr.days, [{ name: "豆包", values: tr.geoDoubao, color: red }, { name: "DeepSeek", values: tr.geoDeepseek, color: "#2f6db3" }], "%", 140, true), "AI 回答负面率（智推时代）"),
-    ));
+    const charts = [
+      ...image(trendChart("bar", tr.days, [{ name: "新发表", values: tr.published, color: red }], "", 140, true), "每日新发表条数（最后一天截至本期）"),
+      ...image(trendChart("line", tr.days, [{ name: "负面占比", values: tr.negativeShare, color: red }], "%", 156, true), "负面内容占比"),
+      ...image(trendChart("bar", tr.days, [{ name: "中威胁", values: tr.medium, color: red }], "", 156, true), "中威胁条数"),
+      ...image(trendChart("line", tr.days, [{ name: "豆包", values: tr.geoDoubao, color: red }, { name: "DeepSeek", values: tr.geoDeepseek, color: "#2f6db3" }], "%", 140, true), "AI 回答负面率（智推时代）"),
+    ];
+    if (charts.length) out.push(foldHeading("舆情趋势（近 7 日）", charts));
   }
 
   if (b.outlook?.trim()) {
@@ -308,8 +312,9 @@ export function snapshotBlocks(hour: number, prices: PriceRow[], dash: Dashboard
   }
   if (dash.chains.length) {
     out.push(para(t(`各链稳定币　DefiLlama，数据日 ${dash.latestDay || "—"}`, { color: "gray" })));
-    out.push(table(["链", "稳定币", "占比", "7d", "USDT", "USDT 占比", "24h 手续费"], dash.chains.map(c => [
-      c.label, usd(c.stablecoins), share(c.stableShare), pct(c.stable7d), usd(c.usdt), share(c.usdtShare), usd(c.fees24h),
+    // Four columns: wider tables scroll sideways on a phone.
+    out.push(table(["链", "稳定币", "USDT", "7d"], dash.chains.map(c => [
+      c.label, `${usd(c.stablecoins)} · ${share(c.stableShare)}`, `${usd(c.usdt)} · ${share(c.usdtShare)}`, pct(c.stable7d),
     ])));
   }
   if (dash.issuers.length) {

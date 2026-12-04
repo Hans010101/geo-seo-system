@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BriefData } from "./brief";
 import {
-  DOC_ORDER, briefBlocks, childPage, chunks, dueSnapshotHour, feedBlock, feedBlocks, isCompetitorItem, snapshotBlocks, t,
+  DOC_ORDER, briefBlocks, childPage, chunks, dayTitle, dueSnapshotHour, feedBlock, feedBlocks, isCompetitorItem, snapshotBlocks, t,
   type Block, type FeedRow,
 } from "./notion-calc";
 import { NotionClient, normalizePageId } from "./notion-sync";
@@ -31,6 +31,8 @@ describe("notion blocks", () => {
     const page = childPage("p1", "2026-12-04") as { parent: { page_id: string }; properties: { title: { title: Rich[] } } };
     expect(page.parent.page_id).toBe("p1");
     expect(page.properties.title.title[0].text.content).toBe("2026-12-04");
+    expect(dayTitle("2026-12-04")).toBe("2026-12-04 周五");
+    expect(dayTitle("2026-12-06")).toBe("2026-12-06 周日");
   });
 
   it("formats a feed line: plain summary, link only on the source, colored tag, stars only for 4–5", () => {
@@ -92,13 +94,23 @@ describe("notion blocks", () => {
     expect((blocks[1].callout as { color: string }).color).toBe("yellow_background");
     expect(texts[1]).toBe("关注 · 较上期降\nWLFI 纠纷为主线");
     expect(((blocks[1].callout as { children: Block[] }).children).map(textOf_)).toEqual(["币市暴跌：约 22 条", "零散"]);
-    expect(blocks[2].type).toBe("column_list"); // the four KPI cards
-    expect(texts).toEqual(expect.arrayContaining(["市场走势", "行业动态", "事件追踪", "其他动态", "舆情趋势（近 7 日）"]));
+    // Phone layout: no columns anywhere; the KPI cards are one box.
+    expect(JSON.stringify(blocks)).not.toContain("column_list");
+    expect(texts[2]).toBe("高威胁 0　中威胁 9（昨同时段 7）\n负面 20　昨同时段 15 · 相关 40 条\n新发表 50　昨同时段 45 · 正面 5 条\nTRX 相对大盘 +1.46%　大盘 -4.62%");
+    expect(texts).toContain("TRX　$0.2823　-3.16%\nJST　$0.0300　+1.20%");
+    expect(texts).toEqual(expect.arrayContaining(["市场走势", "行业动态", "事件追踪", "其他动态"]));
     expect(texts).toContain(" P2  WLFI 纠纷　70 条（上期 13）　▲ 升温");
     expect(texts).toContain("发生了什么　发文指控");
     expect(texts).toContain("今天看什么　看回应");
     expect(texts.some(x => x.startsWith("还没确认"))).toBe(false); // empty fields are left out
-    expect(texts).toContain(" 媒体   报道一");
+    expect(texts).toContain("📍 当前状态　双方对峙");
+    expect(texts).toContain("升级条件　监管介入");
+    const sources = blocks.find(b => b.type === "toggle") as { toggle: { children: Block[] } };
+    expect(textOf_(sources as unknown as Block)).toBe("来源（1）");
+    expect(sources.toggle.children.map(textOf_)).toEqual([" 媒体   报道一"]);
+    const trends = blocks.find(b => textOf_(b) === "舆情趋势（近 7 日）") as { heading_2: { is_toggleable: boolean; children: Block[] } };
+    expect(trends.heading_2.is_toggleable).toBe(true);
+    expect(trends.heading_2.children).toHaveLength(4);
     expect(texts.at(-1)).toBe("今日预判\n继续发酵");
     // Every chart fits Notion's 2000-character URL limit, so none is dropped.
     const images = JSON.stringify(blocks).match(/"type":"image"/g) || [];
@@ -115,7 +127,7 @@ describe("notion blocks", () => {
     const tables = blocks.filter(b => b.type === "table") as { table: { children: { table_row: { cells: Rich[][] } }[] } }[];
     expect(tables).toHaveLength(3);
     expect(tables[0].table.children[1].table_row.cells.map(c => c[0].text.content)).toEqual(["TRX", "$0.2996", "-0.34%", "+1.20%"]);
-    expect(tables[1].table.children[1].table_row.cells.map(c => c[0].text.content)).toEqual(["TRON", "$82.00B", "29.4%", "-0.50%", "$79.00B", "42.1%", "$1.2M"]);
+    expect(tables[1].table.children[1].table_row.cells.map(c => c[0].text.content)).toEqual(["TRON", "$82.00B · 29.4%", "$79.00B · 42.1%", "-0.50%"]);
     expect(tables[2].table.children[1].table_row.cells.map(c => c[0].text.content)).toEqual(["Tether · USDT 总量", "$180.00B", "—", "-2.00%"]);
   });
 });
