@@ -48,6 +48,16 @@ export type BriefingItem = {
   threatLevel: string | null;
 };
 
+/**
+ * Whether 舆情 alerts, their escalations and the per-cycle 舆情简报 also go to Telegram (their email
+ * copies are unaffected). Off unless sysConfigs monitor_tg_push is "true": Telegram carries the
+ * 早晚报 and 行业快讯 only.
+ */
+export async function monitorTelegramEnabled(): Promise<boolean> {
+  return (await db.getSysConfig("monitor_tg_push")) === "true";
+}
+const NOT_SENT = { attempted: 0, sent: 0 };
+
 export async function getPushConfig(): Promise<{ briefingEnabled: boolean; briefingMode: string; realtimeEnabled: boolean; alertMinThreat: string }> {
   const truthy = (v: string | null, d: boolean) => (v == null ? d : v === "true");
   return {
@@ -162,12 +172,12 @@ export async function sendBriefing(
       .replace(/>/g, "&gt;")
   }</pre>`;
   const [delivery, email] = await Promise.all([
-    dispatchNotification({
+    (await monitorTelegramEnabled()) ? dispatchNotification({
       messageType: "batch_summary",
       title: msg.title,
       content: msg.content,
       dedupKey: options?.dedupKey,
-    }),
+    }) : NOT_SENT,
     sendEmailAlert(`【Cloudflare 舆情简报】${msg.title}`, briefingHtml),
   ]);
   const sent = delivery.sent > 0 || email.sent;
@@ -256,7 +266,7 @@ export async function dispatchHighThreatAlert(a: {
     // so both independent notification paths are explicitly awaited.
     const emailHtml = buildAlertEmailHtml({ title: a.title, domain: a.domain, threat, sentiment: a.sentimentScore, stance: rule?.stance ?? null, summary: a.summary, url: a.url, penLine: penLine.replace(/^\n/, "") || null });
     const [telegramResult, emailResult] = await Promise.allSettled([
-      dispatchNotification({ messageType: "alert", alertId, severity, title: notifyTitle, content, dedupKey }),
+      (await monitorTelegramEnabled()) ? dispatchNotification({ messageType: "alert", alertId, severity, title: notifyTitle, content, dedupKey }) : NOT_SENT,
       sendEmailAlert(`【负面舆情·威胁${threat}】${a.title.slice(0, 50)}`, emailHtml),
     ]);
     if (telegramResult.status === "rejected") {
@@ -313,7 +323,7 @@ export async function escalateArticleAlert(a: {
     const html = `<p><b>舆情升级 ${from} → ${to}</b></p><p>${escapeHtml(a.title || "")}</p>` +
       `<p>原因：${escapeHtml(step.reason)}</p><p><a href="${escapeHtml(a.url)}">查看原文</a></p>`;
     const [telegramResult, emailResult] = await Promise.allSettled([
-      dispatchNotification({
+      !(await monitorTelegramEnabled()) ? NOT_SENT : dispatchNotification({
         messageType: "alert",
         alertId: alert.id,
         severity: target,
