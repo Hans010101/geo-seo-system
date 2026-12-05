@@ -1,8 +1,9 @@
 import type { SendResult } from "./feishu";
 
-export async function sendTelegram(botToken: string, chatId: string, payload: { title: string; content: string }): Promise<SendResult> {
+export async function sendTelegram(botToken: string, chatId: string, payload: { title: string; content: string; html?: string }): Promise<SendResult> {
   try {
-    const text = `<b>${escapeHtml(payload.title)}</b>\n\n${escapeHtml(payload.content)}`;
+    // `html` is pre-escaped Telegram HTML (links); otherwise the plain content is escaped.
+    const text = `<b>${escapeHtml(payload.title)}</b>\n\n${payload.html ?? escapeHtml(payload.content)}`;
     const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

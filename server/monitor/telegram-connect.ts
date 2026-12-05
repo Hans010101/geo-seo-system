@@ -217,7 +217,7 @@ export async function sendTelegramTest(): Promise<{ ok: boolean; error?: string 
 // ★ Identity red-line (原则1): the alert sender does NOT take a chat_id. Token + target chat_id are
 // read here from config, so a caller physically cannot direct an alert at the wrong chat — a whole
 // class of "sent the prediction to the wrong person" bugs becomes impossible. Used by the dispatcher.
-export async function sendTelegramAlert(msg: { title: string; content: string }): Promise<{ success: boolean; error?: string }> {
+export async function sendTelegramAlert(msg: { title: string; content: string; html?: string }): Promise<{ success: boolean; error?: string }> {
   const token = await getBotToken();
   const tg = (await listNotificationConfigs()).find((c: any) => c.channel === "telegram" && c.chatId && c.isEnabled);
   if (!token || !tg?.chatId) return { success: false, error: "Telegram 未连接" };

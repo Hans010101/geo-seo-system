@@ -15,7 +15,7 @@ import { checkMarketAlerts } from "../server/market";
 import { getIndustrySettings, triageIndustry } from "../server/industry";
 import { checkMacroAlerts } from "../server/industry-metrics";
 import { generateIndustryReport } from "../server/industry-weekly";
-import { getNotionSettings, syncNotion } from "../server/notion-sync";
+import { pushIndustryFeed } from "../server/industry-tg";
 import { catchUpBrief, catchUpKind, deliverScheduledBrief, generateBrief, getBriefSettings, runRequestedBrief } from "../server/brief";
 import { boundedJson } from "./bounded-json";
 import { cycleFailureReason } from "./cycle-failure";
@@ -269,12 +269,6 @@ type IndustryTriageTask = {
   scheduledTime: number;
 };
 
-/** Notion 同步: queued after each industry triage while sysConfigs notion_sync is enabled. */
-type NotionSyncTask = {
-  kind: "notion_sync";
-  scheduledTime: number;
-};
-
 /** 行业周报, Fridays 19:15 Beijing. */
 type IndustryWeeklyTask = {
   kind: "industry_weekly";
@@ -350,7 +344,6 @@ export type QueueTask =
   | BriefRequestTask
   | IndustryTriageTask
   | IndustryWeeklyTask
-  | NotionSyncTask
   | FreshnessAuditTask
   | BinanceProbeTask
   | GeoDailyShardTask
@@ -2967,14 +2960,9 @@ async function processTask(task: QueueTask, env: QueueEnv): Promise<void> {
     const summary = await triageIndustry();
     let macroAlerts = 0;
     if ((await getIndustrySettings()).alertsEnabled) macroAlerts = await checkMacroAlerts();
-    console.log(JSON.stringify({ event: "industry.triage", ...summary, macroAlerts }));
-    // Notion runs as its own invocation so it gets a fresh subrequest budget.
-    if ((await getNotionSettings()).enabled) await env.MONITOR_QUEUE.send({ kind: "notion_sync", scheduledTime: Date.now() });
-    return;
-  }
-  if (task.kind === "notion_sync") {
-    const result = await syncNotion();
-    console.log(JSON.stringify({ event: "notion.sync", ...result }));
+    // 行业快讯 → Telegram: the items this triage just kept.
+    const tgFeed = await pushIndustryFeed().catch(error => ({ error: String((error as Error).message).slice(0, 200) }));
+    console.log(JSON.stringify({ event: "industry.triage", ...summary, macroAlerts, tgFeed }));
     return;
   }
   if (task.kind === "industry_weekly") {

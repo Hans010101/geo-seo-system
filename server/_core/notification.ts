@@ -28,6 +28,8 @@ export async function dispatchNotification(payload: {
   batchId?: string;
   title: string;
   content: string;
+  /** Telegram HTML to send instead of the plain content (the log keeps the plain content). */
+  html?: string;
   severity?: string;
   dedupKey?: string;
 }): Promise<{ attempted: number; sent: number }> {
@@ -58,7 +60,7 @@ export async function dispatchNotification(payload: {
       // Send — 原则6: one channel failing (throw or error) must NOT affect the others.
       try {
         let result: { success: boolean; error?: string } = { success: false, error: "Unknown channel" };
-        const msg = { title: payload.title, content: payload.content, severity: payload.severity };
+        const msg = { title: payload.title, content: payload.content, html: payload.html, severity: payload.severity };
 
         if (config.channel === "telegram") {
           attempted++;
