@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { BriefData } from "./brief";
 import {
-  DOC_ORDER, briefBlocks, childPage, chunks, dayTitle, dueSnapshotHour, feedBlock, feedBlocks, isCompetitorItem, snapshotBlocks, t,
+  DOC_ORDER, briefBlocks, childPage, chunks, dayTitle, dueSnapshotHour, feedBlocks, feedItem, feedStatsText, isCompetitorItem, snapshotBlocks, t,
   type Block, type FeedRow,
 } from "./notion-calc";
-import { NotionClient, normalizePageId } from "./notion-sync";
+import { NotionClient, feedDay, normalizePageId } from "./notion-sync";
 
 const BJ = (iso: string) => Date.parse(`${iso}+08:00`);
 type Rich = { text: { content: string; link?: { url: string } }; annotations?: Record<string, unknown> };
@@ -35,34 +35,48 @@ describe("notion blocks", () => {
     expect(dayTitle("2026-12-06")).toBe("2026-12-06 周日");
   });
 
-  it("formats a feed line: plain summary, link only on the source, colored tag, stars only for 4–5", () => {
-    const line = feedBlock(row(), "industry");
-    expect(line.type).toBe("bulleted_list_item");
-    expect(textOf(line)).toBe("10:05   稳定币与支付  ★★★★ Tether 冻结 70 亿美元 USDT　Odaily 等 3 家　TRON：涉及 TRON 上 USDT");
-    const rich = (line.bulleted_list_item as { rich_text: Rich[] }).rich_text;
+  it("lays out a feed item like the site: summary line, then time, dots, tag and the linked sources; a divider below", () => {
+    const [item, rule] = feedItem(row(), "industry");
+    expect(item.type).toBe("paragraph");
+    expect(rule.type).toBe("divider");
+    expect(textOf(item)).toBe("Tether 冻结 70 亿美元 USDT\n10:05　●●●●○　 稳定币与支付   Odaily · ChainCatcher 等 3 家\nTRON：涉及 TRON 上 USDT");
+    const rich = (item.paragraph as { rich_text: Rich[] }).rich_text;
     const linked = rich.filter(r => r.text.link);
-    expect(linked.map(r => r.text.content)).toEqual(["Odaily 等 3 家"]);
+    expect(linked.map(r => r.text.content)).toEqual(["Odaily · ChainCatcher 等 3 家"]);
     expect(linked[0].text.link?.url).toBe("https://www.odaily.news/zh-CN/newsflash/1");
     expect(rich.find(r => r.text.content === " 稳定币与支付 ")?.annotations?.color).toBe("green_background");
     expect(rich.find(r => r.text.content.startsWith("Tether"))?.annotations).toEqual({ bold: true, color: "yellow_background" });
-    expect(textOf(feedBlock(row({ importance: 3, tron: 0 }), "industry"))).not.toContain("★");
+    expect(rich.find(r => r.text.content === "●●●●")?.annotations?.color).toBe("orange");
+    const plain = feedItem(row({ importance: 3, tron: 0, sources: "odaily" }), "industry")[0];
+    expect(textOf(plain)).toBe("Tether 冻结 70 亿美元 USDT\n10:05　●●●○○　 稳定币与支付   Odaily");
+    expect((plain.paragraph as { rich_text: Rich[] }).rich_text[0].annotations).toBeUndefined();
     // On the competitor page the tag is the player, not the category.
-    expect(textOf(feedBlock(row(), "competitor"))).toContain(" Tether ");
+    expect(textOf(feedItem(row(), "competitor")[0])).toContain(" Tether ");
   });
 
-  it("puts a time-of-day heading before each new section of the feed", () => {
-    const day = BJ("2026-12-04T00:00:00");
-    const rows = [
-      row({ id: "y", publishedAt: BJ("2026-12-03T23:50:00") }), row({ id: "a", publishedAt: BJ("2026-12-04T01:00:00") }),
-      row({ id: "b", publishedAt: BJ("2026-12-04T13:00:00") }),
-    ];
-    const first = feedBlocks(rows, "industry", day, -1);
-    expect(first.blocks.map(b => b.type)).toEqual(["heading_3", "bulleted_list_item", "bulleted_list_item", "heading_3", "bulleted_list_item"]);
-    expect(textOf_(first.blocks[0])).toContain("凌晨");
-    expect(textOf_(first.blocks[3])).toContain("下午");
-    expect(first.segment).toBe(2);
-    // A later batch still in the afternoon adds no heading.
-    expect(feedBlocks([row({ publishedAt: BJ("2026-12-04T14:00:00") })], "industry", day, 2).blocks.map(b => b.type)).toEqual(["bulleted_list_item"]);
+  it("orders a feed batch newest first and counts the page like the site's stat cards", () => {
+    const rows = [row({ id: "a", publishedAt: BJ("2026-12-04T01:00:00"), summary: "早" }), row({ id: "b", publishedAt: BJ("2026-12-04T13:00:00"), summary: "晚" })];
+    const blocks = feedBlocks(rows, "industry");
+    expect(blocks.map(b => b.type)).toEqual(["paragraph", "divider", "paragraph", "divider"]);
+    expect(textOf(blocks[0]).startsWith("晚")).toBe(true);
+    const stats = feedStatsText("industry", [
+      { category: "market", importance: 3, entities: "[]" }, { category: "market", importance: 5, entities: "[]" },
+      { category: "macro", importance: 4, entities: "[]" },
+    ]).map(r => r.text.content).join("");
+    expect(stats).toBe("共 3 条　重要 2 条\n行情数据 2 · 宏观金融 1");
+    expect(feedStatsText("competitor", [{ category: "x", importance: 3, entities: '["tether","circle"]' }]).map(r => r.text.content).join(""))
+      .toBe("共 1 条　重要 0 条\nTether 1 · Circle 1");
+    expect(feedStatsText("industry", []).map(r => r.text.content).join("")).toBe("共 0 条　重要 0 条");
+  });
+
+  it("puts each item on the page of the day it was published", () => {
+    const now = BJ("2026-12-05T08:00:00");
+    const since = BJ("2026-12-04T00:00:00");
+    expect(feedDay({ publishedAt: BJ("2026-12-04T23:52:00"), fetchedAt: BJ("2026-12-05T00:10:00") }, since, now)).toBe("2026-12-04");
+    expect(feedDay({ publishedAt: BJ("2026-12-05T07:00:00"), fetchedAt: now }, since, now)).toBe("2026-12-05");
+    // Published before the window (or in the future): the day it was fetched.
+    expect(feedDay({ publishedAt: BJ("2026-12-01T10:00:00"), fetchedAt: BJ("2026-12-05T01:00:00") }, since, now)).toBe("2026-12-05");
+    expect(feedDay({ publishedAt: BJ("2026-12-06T10:00:00"), fetchedAt: BJ("2026-12-05T01:00:00") }, since, now)).toBe("2026-12-05");
   });
 
   it("routes only competitor-tagged items to the competitor page", () => {
@@ -94,23 +108,22 @@ describe("notion blocks", () => {
     expect((blocks[1].callout as { color: string }).color).toBe("yellow_background");
     expect(texts[1]).toBe("关注 · 较上期降\nWLFI 纠纷为主线");
     expect(((blocks[1].callout as { children: Block[] }).children).map(textOf_)).toEqual(["币市暴跌：约 22 条", "零散"]);
-    // Phone layout: no columns anywhere; the KPI cards are one box.
+    // Phone layout: no columns anywhere; KPI, coin and macro cards are two-column grids.
     expect(JSON.stringify(blocks)).not.toContain("column_list");
-    expect(texts[2]).toBe("高威胁 0　中威胁 9（昨同时段 7）\n负面 20　昨同时段 15 · 相关 40 条\n新发表 50　昨同时段 45 · 正面 5 条\nTRX 相对大盘 +1.46%　大盘 -4.62%");
-    expect(texts).toContain("TRX　$0.2823　-3.16%\nJST　$0.0300　+1.20%");
-    expect(texts).toEqual(expect.arrayContaining(["市场走势", "行业动态", "事件追踪", "其他动态"]));
-    expect(texts).toContain(" P2  WLFI 纠纷　70 条（上期 13）　▲ 升温");
-    expect(texts).toContain("发生了什么　发文指控");
-    expect(texts).toContain("今天看什么　看回应");
-    expect(texts.some(x => x.startsWith("还没确认"))).toBe(false); // empty fields are left out
-    expect(texts).toContain("📍 当前状态　双方对峙");
-    expect(texts).toContain("升级条件　监管介入");
-    const sources = blocks.find(b => b.type === "toggle") as { toggle: { children: Block[] } };
-    expect(textOf_(sources as unknown as Block)).toBe("来源（1）");
-    expect(sources.toggle.children.map(textOf_)).toEqual([" 媒体   报道一"]);
-    const trends = blocks.find(b => textOf_(b) === "舆情趋势（近 7 日）") as { heading_2: { is_toggleable: boolean; children: Block[] } };
-    expect(trends.heading_2.is_toggleable).toBe(true);
-    expect(trends.heading_2.children).toHaveLength(4);
+    const grids = blocks.filter(b => b.type === "table").map(cellsOf);
+    expect(grids[0]).toEqual([["高威胁舆情\n0\n中威胁 9（昨 7）", "负面舆情\n20\n昨 15 · 相关 40"], ["新发表舆情\n50\n昨 45 · 正面 5", "TRX 相对大盘\n+1.46%\n大盘 -4.62%"]]);
+    expect(grids[1]).toEqual([["TRX\n$0.2823\n-3.16%", "JST\n$0.0300\n+1.20%"]]);
+    expect(grids[2]).toEqual([["纳斯达克\n24,130  +2.31%", ""]]);
+    expect(texts).toEqual(expect.arrayContaining(["▍市场走势", "▍行业动态", "▍事件追踪", "▍其他动态"]));
+    expect(texts).toContain("行业一\n 监管政策 　Odaily");
+    const event = blocks.find(b => textOf_(b).includes("WLFI 纠纷　") || textOf_(b).includes(" WLFI 纠纷")) as { callout: { color: string; children: Block[] } };
+    expect(textOf_(event as unknown as Block)).toBe(" P2  WLFI 纠纷\n70 条（上期 13）　▲ 升温");
+    expect(event.callout.color).toBe("default");
+    const inside = event.callout.children.map(textOf_);
+    expect(inside).toEqual(["当前状态\n双方对峙", "升级条件\n监管介入", "发生了什么\n发文指控", "怎么看\n双方纠纷", "今天看什么\n看回应", "来源\n 媒体  报道一"]);
+    const trends = blocks.find(b => textOf_(b) === "▍舆情趋势（近 7 日）") as { heading_3: { is_toggleable: boolean; children: Block[] } };
+    expect(trends.heading_3.is_toggleable).toBe(true);
+    expect(trends.heading_3.children).toHaveLength(4);
     expect(texts.at(-1)).toBe("今日预判\n继续发酵");
     // Every chart fits Notion's 2000-character URL limit, so none is dropped.
     const images = JSON.stringify(blocks).match(/"type":"image"/g) || [];
@@ -131,6 +144,11 @@ describe("notion blocks", () => {
     expect(tables[2].table.children[1].table_row.cells.map(c => c[0].text.content)).toEqual(["Tether · USDT 总量", "$180.00B", "—", "-2.00%"]);
   });
 });
+
+function cellsOf(block: Record<string, unknown>) {
+  const rows = (block.table as { children: { table_row: { cells: Rich[][] } }[] }).children;
+  return rows.map(r => r.table_row.cells.map(c => c.map(x => x.text.content).join("")));
+}
 
 function textOf_(block: Record<string, unknown>) {
   const body = block[block.type as string] as { rich_text?: Rich[] };
@@ -167,13 +185,27 @@ describe("notion client", () => {
       return new Response(JSON.stringify({ id: "page-1" }), { status: 200 });
     }) as unknown as typeof fetch;
     const client = new NotionClient("secret", 10, fetcher);
-    const blocks = Array.from({ length: 230 }, () => feedBlock(row(), "industry"));
+    const blocks = Array.from({ length: 230 }, () => feedItem(row(), "industry")[0]);
     expect(await client.createPage("day-1", "行业信息流", blocks)).toBe("page-1");
     expect(calls.map(c => `${c.method} ${c.url.replace("https://api.notion.com/v1", "")} ${c.body.children?.length}`)).toEqual([
       "POST /pages 100", "PATCH /blocks/page-1/children 100", "PATCH /blocks/page-1/children 30",
     ]);
     const tight = new NotionClient("secret", 1, fetcher);
     await expect(tight.append("p", blocks)).rejects.toThrow("budget");
+  });
+
+  it("inserts long batches after the top block chunk by chunk, last chunk first, so the order holds", async () => {
+    const calls: { url: string; body: { children: { n: number }[]; after?: string } }[] = [];
+    const fetcher = (async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      calls.push({ url, body });
+      return new Response(JSON.stringify({ results: body.children.map((_: unknown, i: number) => ({ id: `b${i}` })) }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const client = new NotionClient("secret", 10, fetcher);
+    const blocks = Array.from({ length: 150 }, (_, n) => ({ object: "block", type: "paragraph", n }) as unknown as Block);
+    await client.insertAfter("page", "anchor", blocks);
+    expect(calls.map(c => [c.body.after, c.body.children[0].n, c.body.children.length])).toEqual([["anchor", 100, 50], ["anchor", 0, 100]]);
+    expect(await client.append("page", blocks.slice(0, 1))).toEqual(["b0"]);
   });
 
   it("calls the global fetch unbound (Workers throws Illegal invocation otherwise)", async () => {
@@ -199,6 +231,6 @@ describe("notion client", () => {
     }) as unknown as typeof fetch;
     const client = new NotionClient("secret", 10, fetcher);
     expect(await client.createPage("p", "2026-12-04")).toBe("db");
-    await expect(client.append("p", [feedBlock(row(), "industry")])).rejects.toThrow("400");
+    await expect(client.append("p", feedItem(row(), "industry"))).rejects.toThrow("400");
   });
 });

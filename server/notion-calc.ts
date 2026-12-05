@@ -45,7 +45,6 @@ const textBlock = (type: string, rich: RichText[], extra: Record<string, unknown
   ({ object: "block", type, [type]: { rich_text: rich.filter(r => r.text.content), ...extra } });
 
 export const heading = (text: string, level: 2 | 3 = 2) => textBlock(`heading_${level}`, [t(text)]);
-export const richHeading = (level: 2 | 3, ...rich: RichText[]) => textBlock(`heading_${level}`, rich);
 export const para = (...rich: RichText[]) => textBlock("paragraph", rich);
 export const bullet = (...rich: RichText[]) => textBlock("bulleted_list_item", rich);
 export const numbered = (...rich: RichText[]) => textBlock("numbered_list_item", rich);
@@ -54,10 +53,6 @@ export const callout = (emoji: string, ...rich: RichText[]) => textBlock("callou
 export const box = (emoji: string, color: string, rich: RichText[], children: Block[] = []) =>
   textBlock("callout", rich, { icon: { type: "emoji", emoji }, color, ...(children.length ? { children } : {}) });
 export const divider = (): Block => ({ object: "block", type: "divider", divider: {} });
-/** Collapsed list item that opens to show its children (keeps long lists short on a phone). */
-export const toggle = (rich: RichText[], children: Block[]) => textBlock("toggle", rich, { children });
-/** A section heading that folds its content away. */
-export const foldHeading = (text: string, children: Block[]) => textBlock("heading_2", [t(text)], { is_toggleable: true, children });
 /** External image (QuickChart); left out when the URL is over Notion's 2000-character limit. */
 export function image(url: string, caption = ""): Block[] {
   if (!safeUrl(url)) return [];
@@ -97,19 +92,51 @@ export function childPage(parentPageId: string, title: string, children: Block[]
   return { parent: { type: "page_id", page_id: parentPageId }, properties: { title: { title: [t(title)] } }, children };
 }
 
+// ------------------------------------------------------------------ shared pieces
+/** Section heading in the site's style (a red bar before the title); with children it folds them away. */
+export const section = (text: string, children?: Block[]) =>
+  textBlock("heading_3", [t("▍", { color: "red" }), t(text)], children ? { is_toggleable: true, children } : {});
+
+/**
+ * The site's card grid as a header-less table. Notion gives every table column 120px whatever the
+ * screen, so two columns fit a phone; an odd last card leaves an empty cell.
+ */
+export function grid(cells: RichText[][], cols = 2): Block {
+  const rows: RichText[][][] = [];
+  for (let i = 0; i < cells.length; i += cols) {
+    const r = cells.slice(i, i + cols);
+    while (r.length < cols) r.push([]);
+    rows.push(r);
+  }
+  return {
+    object: "block", type: "table",
+    table: {
+      table_width: cols, has_column_header: false, has_row_header: false,
+      children: rows.map(r => ({ object: "block", type: "table_row", table_row: { cells: r.map(c => c.filter(x => x.text.content)) } })),
+    },
+  };
+}
+
+const br = () => t("\n");
+/** One card: gray label, the value, gray note, on three lines. */
+const card = (label: string, value: RichText, note = ""): RichText[] =>
+  [t(label, { color: "gray" }), br(), value, ...(note ? [br(), t(note, { color: "gray" })] : [])];
+
 // ------------------------------------------------------------------ 早报 / 晚报
-// Same order and wording as the email (brief-email.ts): verdict, four KPI cards, market, 行业动态,
-// event tracking, other news, 7-day trends, outlook.
+// The web page's order and cards (DailyBriefs.tsx): verdict, four KPI cards, market, 行业动态, event
+// cards, other news, 7-day trends, outlook.
 const LIGHT: Record<string, [string, string]> = {
   平稳: ["🟢", "green_background"], 关注: ["🟡", "yellow_background"], 警戒: ["🟠", "orange_background"], 危机: ["🔴", "red_background"],
 };
 const TREND: Record<string, [string, string]> = {
   up: ["▲ 升温", "red"], down: ["▼ 缓和", "green"], flat: ["● 持平", "gray"], new: ["◆ 新增", "blue"], closed: ["✓ 结案", "gray"],
 };
-const LEVEL: Record<string, string> = { P1: "red_background", P2: "yellow_background", P3: "blue_background" };
+const LEVEL: Record<string, [string, string]> = { P1: ["🔴", "red_background"], P2: ["🟠", "orange_background"], P3: ["🔵", "blue_background"] };
 const SOURCE: Record<string, string> = { 媒体: "blue", 公众号: "green", 网帖: "gray" };
 const price = (v: number | null | undefined) => (v === null || v === undefined ? "—" : v >= 0.01 ? `$${v.toFixed(4)}` : `$${v.toExponential(3)}`);
-const br = () => t("\n");
+const signed = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2)}%`);
+/** A label line over its text, as the site's 当前状态 / 发生了什么 rows read on a phone. */
+const labelled = (label: string, text: string) => para(t(label, { bold: true, color: "gray" }), br(), t(text));
 
 export function briefBlocks(b: BriefData, site = "https://trongeo.asia"): Block[] {
   const [icon, light] = LIGHT[b.verdict.level] || LIGHT["关注"];
@@ -124,76 +151,71 @@ export function briefBlocks(b: BriefData, site = "https://trongeo.asia"): Block[
         const [head, ...rest] = point.split("：");
         return rest.length ? numbered(t(`${head}：`, { bold: true }), t(rest.join("："))) : numbered(t(point));
       })),
+    grid([
+      card("高威胁舆情", t(String(k.high), { bold: true, ...(k.high > 0 ? { color: "red" } : {}) }), `中威胁 ${k.medium}（昨 ${k.mediumPrev}）`),
+      card("负面舆情", t(String(k.negative), { bold: true }), `昨 ${k.negativePrev} · 相关 ${k.relevant}`),
+      card("新发表舆情", t(String(k.published), { bold: true }), `昨 ${k.publishedPrev} · 正面 ${k.positive}`),
+      card("TRX 相对大盘", pct(m?.excess24h, true), `大盘 ${signed(m?.benchmark24h)}`),
+    ]),
   ];
 
-  // Phones stack Notion columns, so the four KPI cards become one compact box.
-  const bench = m?.benchmark24h;
-  out.push(box("📊", "gray_background", [
-    t("高威胁 ", { color: "gray" }), t(String(k.high), { bold: true, color: k.high > 0 ? "red" : "default" }),
-    t(`　中威胁 ${k.medium}（昨同时段 ${k.mediumPrev}）`, { color: "gray" }), br(),
-    t("负面 ", { color: "gray" }), t(String(k.negative), { bold: true }),
-    t(`　昨同时段 ${k.negativePrev} · 相关 ${k.relevant} 条`, { color: "gray" }), br(),
-    t("新发表 ", { color: "gray" }), t(String(k.published), { bold: true }),
-    t(`　昨同时段 ${k.publishedPrev} · 正面 ${k.positive} 条`, { color: "gray" }), br(),
-    t("TRX 相对大盘 ", { color: "gray" }), pct(m?.excess24h, true),
-    t(`　大盘 ${bench === null || bench === undefined ? "—" : `${bench > 0 ? "+" : ""}${bench.toFixed(2)}%`}`, { color: "gray" }),
-  ]));
-
   if (m) {
-    out.push(heading("市场走势"));
+    out.push(section("市场走势"));
     if (m.trx.series.length > 1) out.push(...image(trxChart(m.trx.series, true), "TRX 近 24 小时（小时价，USD）"));
     const coins = [{ symbol: "TRX", price: m.trx.price, change24h: m.trx.change24h }, ...m.coins];
-    out.push(para(...coins.flatMap((c, i) => [
-      ...(i ? [br()] : []), t(c.symbol, { bold: true }), t(`　${price(c.price)}　`), pct(c.change24h, i === 0),
-    ])));
+    out.push(grid(coins.map(c => [t(c.symbol, { bold: true }), br(), t(price(c.price)), br(), pct(c.change24h)])));
   }
 
   const ind = b.industry;
   if (ind && ind.items.length) {
-    out.push(heading("行业动态"));
+    out.push(section("行业动态"));
     if (ind.macro.length) {
-      out.push(para(...ind.macro.flatMap((x, i) => [
-        t(`${i ? "　　" : ""}${x.label} `, { color: "gray" }), t(x.value, { bold: true }),
-        ...(x.change ? [t(` ${x.change}`, { color: x.dir === "up" ? "green" : x.dir === "down" ? "red" : "gray" })] : []),
-      ])));
+      out.push(grid(ind.macro.map(x => card(x.label, t(x.value, { bold: true }), "").concat(
+        x.change ? [t(`  ${x.change}`, { color: x.dir === "up" ? "green" : x.dir === "down" ? "red" : "gray" })] : []))));
     }
-    for (const it of ind.items) {
-      out.push(bullet(
-        t(` ${it.categoryLabel} `, { color: "gray_background" }), t(" "),
-        t(it.summary, it.tron ? { color: "yellow_background" } : {}),
+    ind.items.forEach((it, i) => {
+      if (i) out.push(divider());
+      out.push(para(
+        t(it.summary, it.tron ? { color: "yellow_background" } : {}), br(),
+        t(` ${it.categoryLabel} `, { color: "gray_background" }),
         ...(it.url ? [t("　"), t(it.source || "原文", { url: it.url, color: "gray" })] : []),
       ));
-    }
+    });
   }
 
-  out.push(heading("事件追踪"));
+  out.push(section("事件追踪"));
   if (!b.events.length) out.push(para(t("本时段没有需要追踪的事件。", { color: "gray" })));
-  b.events.forEach((e, i) => {
+  for (const e of b.events) {
     const [trendText, trendColor] = TREND[e.trend] || TREND.flat;
-    if (i) out.push(divider());
-    out.push(richHeading(3,
-      t(` ${e.level} `, { bold: true, color: LEVEL[e.level] || "blue_background" }), t(` ${e.title}　`),
-      t(`${e.count} 条${e.prevCount !== null ? `（上期 ${e.prevCount}）` : ""}　`, { color: "gray" }),
-      t(trendText, { color: trendColor }),
-    ));
-    if (e.state) out.push(para(t("📍 当前状态　", { bold: true, color: "gray" }), t(e.state)));
-    if (e.escalate) out.push(box("⚠️", "orange_background", [t("升级条件　", { bold: true }), t(e.escalate)]));
+    const [levelIcon, levelColor] = LEVEL[e.level] || LEVEL.P3;
+    const inside: Block[] = [];
+    if (e.state) inside.push(labelled("当前状态", e.state));
+    if (e.escalate) inside.push(box("⚠️", "orange_background", [t("升级条件", { bold: true }), br(), t(e.escalate)]));
     for (const [label, text] of [["发生了什么", e.happened], ["怎么看", e.view], ["还没确认", e.unconfirmed], [next, e.next]] as const) {
-      if (text?.trim()) out.push(para(t(`${label}　`, { bold: true, color: "gray" }), t(text)));
+      if (text?.trim()) inside.push(labelled(label, text));
     }
     const sources = e.sources.filter(x => safeUrl(x.url));
     if (sources.length) {
-      out.push(toggle([t(`来源（${sources.length}）`, { color: "gray" })], sources.map(src =>
-        para(t(` ${src.kind} `, { color: `${SOURCE[src.kind] || "gray"}_background` }), t("  "), t(src.label, { url: src.url })))));
+      inside.push(para(t("来源", { bold: true, color: "gray" }), ...sources.flatMap(src => [
+        br(), t(` ${src.kind} `, { color: `${SOURCE[src.kind] || "gray"}_background` }), t(" "), t(src.label, { url: src.url }),
+      ])));
     }
-  });
-
-  if (b.others.length) {
-    out.push(heading("其他动态"));
-    for (const o of b.others) out.push(para(t(`${o.label}　`, { bold: true, color: "gray" }), t(o.text)));
+    // A bordered card (default-colored callout), like the site's event card.
+    out.push(box(levelIcon, "default", [
+      t(` ${e.level} `, { bold: true, color: levelColor }), t(" "), t(e.title, { bold: true }), br(),
+      t(`${e.count} 条${e.prevCount !== null ? `（上期 ${e.prevCount}）` : ""}　`, { color: "gray" }), t(trendText, { color: trendColor, bold: true }),
+    ], inside));
   }
 
-  // 7-day charts sit in a folded heading so the page stays short on a phone.
+  if (b.others.length) {
+    out.push(section("其他动态"));
+    b.others.forEach((o, i) => {
+      if (i) out.push(divider());
+      out.push(labelled(o.label, o.text));
+    });
+  }
+
+  // 7-day charts fold away so the page stays short on a phone.
   const tr = b.trends;
   if (tr?.days?.length) {
     const red = "#c8202a";
@@ -203,7 +225,7 @@ export function briefBlocks(b: BriefData, site = "https://trongeo.asia"): Block[
       ...image(trendChart("bar", tr.days, [{ name: "中威胁", values: tr.medium, color: red }], "", 156, true), "中威胁条数"),
       ...image(trendChart("line", tr.days, [{ name: "豆包", values: tr.geoDoubao, color: red }, { name: "DeepSeek", values: tr.geoDeepseek, color: "#2f6db3" }], "%", 140, true), "AI 回答负面率（智推时代）"),
     ];
-    if (charts.length) out.push(foldHeading("舆情趋势（近 7 日）", charts));
+    if (charts.length) out.push(section("舆情趋势（近 7 日）", charts));
   }
 
   if (b.outlook?.trim()) {
@@ -214,7 +236,7 @@ export function briefBlocks(b: BriefData, site = "https://trongeo.asia"): Block[
 
 // ------------------------------------------------------------------ 行业信息流 / 竞品
 export type FeedRow = {
-  id: string; source: string; url: string; summary: string | null; title: string; publishedAt: number;
+  id: string; source: string; url: string; summary: string | null; title: string; publishedAt: number; fetchedAt?: number;
   category: string | null; importance: number | null; entities: string | null; tron: number | null; tronNote: string | null;
   sourceCount: number | null; sources: string | null;
 };
@@ -239,53 +261,57 @@ export function entitiesOf(row: Pick<FeedRow, "entities">): string[] {
 }
 
 export const isCompetitorItem = (row: Pick<FeedRow, "entities">) => entitiesOf(row).some(e => COMPETITORS.includes(e));
+const playersOf = (row: Pick<FeedRow, "entities">) => entitiesOf(row).filter(e => COMPETITORS.includes(e));
 
 /**
- * One feed line: time, colored tag, ★ for importance 4–5, the summary as plain text (yellow when it
- * concerns TRON), then the source name carrying the link, and the TRON note.
+ * One feed item, laid out like the site's 行业快讯 row: the summary on its own line (bold for
+ * importance 4–5, yellow when it concerns TRON), then a gray line with time, importance dots, tag
+ * and the sources (the only link), then the TRON note; a divider below gives each item room.
  */
-export function feedBlock(row: FeedRow, kind: "industry" | "competitor"): Block {
-  const importance = row.importance ?? 0;
-  const players = entitiesOf(row).filter(e => COMPETITORS.includes(e));
+export function feedItem(row: FeedRow, kind: "industry" | "competitor"): Block[] {
+  const importance = Math.max(0, Math.min(5, row.importance ?? 0));
+  const players = playersOf(row);
   const tags: [string, string][] = kind === "competitor" && players.length
     ? players.map(p => [entLabel(p), ENT_COLOR[p] || "gray"])
     : [[catLabel(row.category), CAT_COLOR[row.category || "other"] || "gray"]];
-  const sourceNames = (row.sources || row.source).split(",").map(s => srcLabel(s.trim())).filter(Boolean);
-  const sourceText = sourceNames.length > 1 ? `${sourceNames[0]} 等 ${sourceNames.length} 家` : sourceNames[0] || "原文";
-  return bullet(
-    t(`${bjHHMM(row.publishedAt)}  `, { color: "gray" }),
-    ...tags.flatMap(([label, color]) => [t(` ${label} `, { color: `${color}_background` }), t(" ")]),
-    ...(importance >= 4 ? [t(`${"★".repeat(Math.min(5, importance))} `, { color: "red" })] : []),
-    t(row.summary || row.title, { bold: importance >= 4, ...(row.tron ? { color: "yellow_background" } : {}) }),
-    t("　"), t(sourceText, { url: row.url, color: "gray" }),
-    ...(row.tron && row.tronNote ? [t(`　TRON：${row.tronNote}`, { italic: true, color: "brown" })] : []),
-  );
+  const names = Array.from(new Set((row.sources || row.source).split(",").map(s => srcLabel(s.trim())).filter(Boolean)));
+  const sourceText = names.length > 2 ? `${names.slice(0, 2).join(" · ")} 等 ${names.length} 家`
+    : names.length ? names.join(" · ") : "原文";
+  return [
+    para(
+      t(row.summary || row.title, { bold: importance >= 4, ...(row.tron ? { color: "yellow_background" } : {}) }), br(),
+      t(`${bjHHMM(row.publishedAt)}　`, { color: "gray" }),
+      t("●".repeat(importance), { color: importance >= 5 ? "red" : importance >= 4 ? "orange" : "gray" }),
+      t("○".repeat(5 - importance), { color: "gray" }), t("　"),
+      ...tags.flatMap(([label, color]) => [t(` ${label} `, { color: `${color}_background` }), t(" ")]),
+      t(" "), t(sourceText, { url: row.url, color: "gray" }),
+      ...(row.tron && row.tronNote ? [br(), t(`TRON：${row.tronNote}`, { italic: true, color: "brown" })] : []),
+    ),
+    divider(),
+  ];
 }
 
-/** Time-of-day sections on the feed pages; items fetched just after midnight but published the day before go in the first. */
-export const FEED_SEGMENTS = [
-  { from: 0, label: "🌙 凌晨　00:00–06:00" }, { from: 6, label: "🌅 上午　06:00–12:00" },
-  { from: 12, label: "☀️ 下午　12:00–18:00" }, { from: 18, label: "🌆 晚间　18:00–24:00" },
-] as const;
-export function feedSegment(publishedAt: number, dayStart: number): number {
-  if (publishedAt < dayStart) return 0;
-  const hour = Math.floor((publishedAt - dayStart) / 3_600_000);
-  let seg = 0;
-  FEED_SEGMENTS.forEach((x, i) => { if (hour >= x.from) seg = i; });
-  return seg;
+/** A batch of feed items, newest first: the sync inserts each batch at the top of the page. */
+export function feedBlocks(rows: FeedRow[], kind: "industry" | "competitor"): Block[] {
+  return [...rows].sort((a, b) => b.publishedAt - a.publishedAt).flatMap(r => feedItem(r, kind));
 }
 
-/** Feed lines with a section heading in front of each time-of-day section not yet on the page. */
-export function feedBlocks(rows: FeedRow[], kind: "industry" | "competitor", dayStart: number, lastSegment: number): { blocks: Block[]; segment: number } {
-  const blocks: Block[] = [];
-  let segment = lastSegment;
-  for (const row of rows) {
-    const seg = feedSegment(row.publishedAt, dayStart);
-    if (seg > segment) { segment = seg; blocks.push(heading(FEED_SEGMENTS[seg].label, 3)); }
-    blocks.push(feedBlock(row, kind));
+type StatRow = Pick<FeedRow, "category" | "importance" | "entities">;
+/** The counts line at the top of a feed page (the site's stat cards): total, important, then per tag. */
+export function feedStatsText(kind: "industry" | "competitor", rows: StatRow[]): RichText[] {
+  const counts = new Map<string, number>();
+  for (const r of rows) {
+    const keys = kind === "competitor" ? playersOf(r).map(entLabel) : [catLabel(r.category)];
+    for (const key of keys) counts.set(key, (counts.get(key) || 0) + 1);
   }
-  return { blocks, segment };
+  const important = rows.filter(r => (r.importance ?? 0) >= 4).length;
+  const parts = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).map(([key, n]) => `${key} ${n}`);
+  return [
+    t(`共 ${rows.length} 条`, { bold: true }), t(`　重要 ${important} 条`, { color: important ? "orange" : "gray" }),
+    ...(parts.length ? [br(), t(parts.join(" · "), { color: "gray" })] : []),
+  ];
 }
+export const feedStats = (kind: "industry" | "competitor", rows: StatRow[]) => box("📊", "gray_background", feedStatsText(kind, rows));
 
 // ------------------------------------------------------------------ 竞品数据快照
 type Dashboard = {

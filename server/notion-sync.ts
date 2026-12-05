@@ -1,6 +1,7 @@
 // Notion 同步: under the shared 「TRON 情报」 page, one page per Beijing day, holding four documents in a
-// fixed order (早报 / 晚报 / 行业信息流 / 竞品与价格). Runs as its own queue task after each 行业动态
-// triage; every step is idempotent via
+// fixed order (早报 / 晚报 / 行业信息流 / 竞品与价格). The two feed pages read newest first: each
+// starts with a counts block, and every batch (and snapshot) is inserted right after it.
+// Runs as its own queue task after each 行业动态 triage; every step is idempotent via
 // claims in D1 notionSync, so overlapping or retried runs never write the same thing twice.
 // Off until sysConfigs notion_sync has enabled=true and a parentPageId, and the cron worker has the
 // NOTION_TOKEN secret. Block layout lives in notion-calc.ts.
@@ -10,8 +11,8 @@ import { bjDay, bjDayStart } from "./brief-calc";
 import { getCompetitorDashboard } from "./industry-metrics";
 import { priceAt, toSeries } from "./market-calc";
 import {
-  COMPETITORS, DOC_LABEL, DOC_ORDER, MIN_IMPORTANCE, briefBlocks, childPage, chunks, dayTitle, dueSnapshotHour, feedBlocks, isCompetitorItem,
-  snapshotBlocks, type Block, type DocType, type FeedRow, type PriceRow,
+  COMPETITORS, DOC_LABEL, DOC_ORDER, MIN_IMPORTANCE, briefBlocks, childPage, chunks, dayTitle, divider, dueSnapshotHour, feedBlocks, feedStats,
+  feedStatsText, isCompetitorItem, snapshotBlocks, type Block, type DocType, type FeedRow, type PriceRow,
 } from "./notion-calc";
 
 const API = "https://api.notion.com/v1";
@@ -24,6 +25,8 @@ const HOUR = 3_600_000;
 /** A page claim with no page id this old is a run that died mid-create: take it over. */
 const STALE_CLAIM_MS = 10 * 60_000;
 const PRICE_SYMBOLS = ["TRX", "BTC", "ETH", "SOL", "BNB", "XRP"];
+/** Feed items per insert: two blocks each, so one Notion call of at most 100 blocks. */
+const FEED_BATCH = 50;
 
 type D1Result = { results: unknown[]; meta?: { changes?: number } };
 type D1Stmt = {
@@ -78,6 +81,7 @@ class BudgetSpent extends Error {}
 
 export class NotionClient {
   calls = 0;
+  remaining() { return this.budget - this.calls; }
   constructor(private token: string, private budget = CALL_BUDGET, private fetcher: typeof fetch = (input, init) => fetch(input, init)) {}
 
   async request<T = Record<string, unknown>>(method: string, path: string, body?: unknown): Promise<T> {
@@ -113,8 +117,25 @@ export class NotionClient {
     return page.id;
   }
 
+  /** Appends to the end of the page; returns the new top-level block ids. */
   async append(pageId: string, blocks: Block[]) {
-    for (const part of chunks(blocks)) await this.request("PATCH", `/blocks/${pageId}/children`, { children: part });
+    const ids: string[] = [];
+    for (const part of chunks(blocks)) {
+      const res = await this.request<{ results?: { id: string }[] }>("PATCH", `/blocks/${pageId}/children`, { children: part });
+      ids.push(...(res.results || []).slice(-part.length).map(b => b.id));
+    }
+    return ids;
+  }
+
+  /** Inserts blocks, in order, right after `afterId` (later chunks go in first so the order holds). */
+  async insertAfter(pageId: string, afterId: string, blocks: Block[]) {
+    for (const part of chunks(blocks).reverse()) {
+      await this.request("PATCH", `/blocks/${pageId}/children`, { children: part, after: afterId });
+    }
+  }
+
+  async updateCallout(blockId: string, rich: unknown[]) {
+    await this.request("PATCH", `/blocks/${blockId}`, { callout: { rich_text: rich } });
   }
 }
 
@@ -178,43 +199,90 @@ async function dayDocs(client: D1Like, notion: NotionClient, parentId: string, d
   }
 }
 
+/**
+ * The counts block at the top of a feed page: everything else on the page is inserted after it, so the
+ * page reads newest first. Made when the page is first written to (it is then empty, so it lands on top).
+ */
+async function feedAnchor(client: D1Like, notion: NotionClient, day: string, kind: "industry" | "competitor", pageId: string, now: number) {
+  const key = `anchor:${day}:${kind}`;
+  const row = await client.prepare("SELECT pageId, createdAt FROM notionSync WHERE key = ?").bind(key).first<{ pageId: string | null; createdAt: number }>();
+  if (row?.pageId) return row.pageId;
+  if (row && now - Number(row.createdAt) < STALE_CLAIM_MS) return null;
+  if (row) await release(client, [key]);
+  if (!(await claim(client, key, now))) return null;
+  try {
+    const [id] = await notion.append(pageId, [feedStats(kind, [])]);
+    if (!id) throw new Error("notion append returned no block id");
+    await setPageId(client, key, id);
+    return id;
+  } catch (error) {
+    await release(client, [key]);
+    throw error;
+  }
+}
+
+async function refreshStats(client: D1Like, notion: NotionClient, kind: "industry" | "competitor", pageId: string, anchorId: string) {
+  const prefix = `item:${kind}:`;
+  const rows = await client.prepare(`SELECT n.category, n.importance, n.entities FROM notionSync s
+    JOIN industryNews n ON n.id = substr(s.key, ?) WHERE s.key LIKE ? AND s.pageId = ?`)
+    .bind(prefix.length + 1, `${prefix}%`, pageId).all<Pick<FeedRow, "category" | "importance" | "entities">>();
+  await notion.updateCallout(anchorId, feedStatsText(kind, rows.results));
+}
+
 // ------------------------------------------------------------------ the sync
 type Summary = { briefs: number; industry: number; competitor: number; snapshot: number | null; calls: number; errors: string[] };
 
-const FEED_COLUMNS = "n.id, n.source, n.url, n.summary, n.title, n.publishedAt, n.category, n.importance, n.entities, n.tron, n.tronNote, n.sourceCount, n.sources";
+const FEED_COLUMNS = "n.id, n.source, n.url, n.summary, n.title, n.publishedAt, n.fetchedAt, n.category, n.importance, n.entities, n.tron, n.tronNote, n.sourceCount, n.sources";
 
 async function pendingFeed(client: D1Like, kind: "industry" | "competitor", since: number) {
   const rows = await client.prepare(`SELECT ${FEED_COLUMNS} FROM industryNews n
     WHERE n.status = 'done' AND n.importance >= ? AND n.fetchedAt >= ?
       ${kind === "competitor" ? `AND (${COMPETITORS.map(c => `n.entities LIKE '%"${c}"%'`).join(" OR ")})` : ""}
       AND NOT EXISTS (SELECT 1 FROM notionSync s WHERE s.key = 'item:${kind}:' || n.id)
-    ORDER BY n.publishedAt LIMIT 120`).bind(MIN_IMPORTANCE, since).all<FeedRow>();
+    ORDER BY n.publishedAt LIMIT 300`).bind(MIN_IMPORTANCE, since).all<FeedRow>();
   return kind === "competitor" ? rows.results.filter(isCompetitorItem) : rows.results;
+}
+
+/** The day page an item goes on: the Beijing day it was published, unless that is outside the window (then the day it was fetched). */
+export function feedDay(row: Pick<FeedRow, "publishedAt" | "fetchedAt">, since: number, now: number) {
+  return row.publishedAt >= bjDayStart(since) && row.publishedAt <= now ? bjDay(row.publishedAt) : bjDay(row.fetchedAt ?? now);
 }
 
 async function syncFeed(client: D1Like, notion: NotionClient, parentId: string, kind: "industry" | "competitor", since: number, now: number) {
   const rows = await pendingFeed(client, kind, since);
-  if (!rows.length) return 0;
-  const day = bjDay(now);
-  const docs = await dayDocs(client, notion, parentId, day, now);
-  if (!docs) return 0;
-  const pageId = docs[kind];
-  const results = await client.batch(rows.map(r =>
-    client.prepare("INSERT OR IGNORE INTO notionSync (key, pageId, createdAt) VALUES (?, ?, ?)").bind(`item:${kind}:${r.id}`, pageId, now)));
-  const mine = rows.filter((_, i) => (results[i]?.meta?.changes || 0) > 0);
-  if (!mine.length) return 0;
-  // Which time-of-day section heading the page already ends with (stored in pageId).
-  const segKey = `seg:${day}:${kind}`;
-  const seg = await client.prepare("SELECT pageId FROM notionSync WHERE key = ?").bind(segKey).first<{ pageId: string | null }>();
-  const { blocks, segment } = feedBlocks(mine, kind, bjDayStart(now), seg?.pageId ? Number(seg.pageId) : -1);
-  try {
-    await notion.append(pageId, blocks);
-    await remember(client, segKey, String(segment), now);
-  } catch (error) {
-    await release(client, mine.map(r => `item:${kind}:${r.id}`));
-    throw error;
+  const byDay = new Map<string, FeedRow[]>();
+  for (const r of rows) {
+    const day = feedDay(r, since, now);
+    byDay.set(day, [...(byDay.get(day) || []), r]);
   }
-  return mine.length;
+  let done = 0;
+  for (const day of Array.from(byDay.keys()).sort()) {
+    const docs = await dayDocs(client, notion, parentId, day, now);
+    if (!docs) continue;
+    const pageId = docs[kind];
+    const anchor = await feedAnchor(client, notion, day, kind, pageId, now);
+    if (!anchor) continue;
+    let added = 0;
+    // Oldest batch first: each insert lands on top, so the page ends newest first.
+    for (const batch of chunks(byDay.get(day)!, FEED_BATCH)) {
+      if (notion.remaining() < 2) break; // keep one call for the counts
+      const results = await client.batch(batch.map(r =>
+        client.prepare("INSERT OR IGNORE INTO notionSync (key, pageId, createdAt) VALUES (?, ?, ?)").bind(`item:${kind}:${r.id}`, pageId, now)));
+      const mine = batch.filter((_, i) => (results[i]?.meta?.changes || 0) > 0);
+      if (!mine.length) continue;
+      try {
+        await notion.insertAfter(pageId, anchor, feedBlocks(mine, kind));
+      } catch (error) {
+        await release(client, mine.map(r => `item:${kind}:${r.id}`));
+        if (added) await refreshStats(client, notion, kind, pageId, anchor).catch(() => undefined);
+        throw error;
+      }
+      added += mine.length;
+    }
+    if (added) await refreshStats(client, notion, kind, pageId, anchor);
+    done += added;
+  }
+  return done;
 }
 
 async function syncBriefs(client: D1Like, notion: NotionClient, parentId: string, fromDay: string, now: number) {
@@ -267,11 +335,13 @@ async function syncSnapshot(client: D1Like, notion: NotionClient, parentId: stri
   const seen = await client.prepare("SELECT 1 AS x FROM notionSync WHERE key = ?").bind(key).first();
   if (seen) return null;
   const docs = await dayDocs(client, notion, parentId, day, now);
-  if (!docs || !(await claim(client, key, now))) return null;
+  if (!docs) return null;
   const pageId = docs.competitor;
+  const anchor = await feedAnchor(client, notion, day, "competitor", pageId, now);
+  if (!anchor || !(await claim(client, key, now))) return null;
   try {
     const [prices, dash] = await Promise.all([priceRows(client, now), getCompetitorDashboard(now)]);
-    await notion.append(pageId, snapshotBlocks(hour, prices, dash));
+    await notion.insertAfter(pageId, anchor, [...snapshotBlocks(hour, prices, dash), divider()]);
     await setPageId(client, key, pageId);
     return hour;
   } catch (error) {
@@ -294,7 +364,8 @@ export async function syncNotion(now = Date.now()): Promise<Summary | { skipped:
   const summary: Summary = { briefs: 0, industry: 0, competitor: 0, snapshot: null, calls: 0, errors: [] };
 
   if (!settings.startedAt) { settings.startedAt = bjDayStart(now); await saveSettings(settings); }
-  const feedSince = Math.max(settings.startedAt, now - 36 * HOUR);
+  // From the start of yesterday: late items still reach yesterday's page.
+  const feedSince = Math.max(settings.startedAt, bjDayStart(now) - 24 * HOUR);
   const steps: [string, () => Promise<void>][] = [
     ["briefs", async () => { summary.briefs = await syncBriefs(client, notion, parent, settings.backfillFrom || bjDay(settings.startedAt!), now); }],
     ["industry", async () => { summary.industry = await syncFeed(client, notion, parent, "industry", feedSince, now); }],
