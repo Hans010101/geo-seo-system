@@ -121,10 +121,16 @@ export async function getSharedPlatformReach(): Promise<Map<string, CitationReac
   return aggregateSharedReach(citations, posts);
 }
 
+/** Read-only queries; one retry, since D1 now and then fails a heavy read (a whole month's report) once. */
 export async function rawRows<T = any>(query: any): Promise<T[]> {
   const db = await getDb();
   if (!db) return [];
-  return db.all<T>(query);
+  try {
+    return await db.all<T>(query);
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return db.all<T>(query);
+  }
 }
 
 export type PenetrationCategory = "amplified" | "potential" | "cited_neutral" | "low";
