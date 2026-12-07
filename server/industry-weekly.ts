@@ -46,6 +46,10 @@ function extractJson(text: string) {
   if (start < 0 || end <= start) throw new Error("no JSON object");
   return JSON.parse(text.slice(start, end + 1)) as Record<string, unknown>;
 }
+// Month-long reads from Pages occasionally hit a transient D1 "Failed query"; a second try succeeds.
+async function retryOnce<T>(fn: () => Promise<T>): Promise<T> {
+  try { return await fn(); } catch { await new Promise(r => setTimeout(r, 400)); return fn(); }
+}
 const strs = (v: unknown, max = 12) => (Array.isArray(v) ? v.map(x => String(x).trim()).filter(Boolean).slice(0, max) : []);
 
 export async function generateIndustryReport(period: ReportPeriod, now = Date.now()): Promise<IndustryWeekly> {
@@ -58,10 +62,10 @@ export async function generateIndustryReport(period: ReportPeriod, now = Date.no
   const next = kind === "月报" ? "下月" : kind === "周报" ? "下周" : "下一阶段";
   const changeLabel = long ? "近 30 天变化" : "近 7 天变化";
 
-  const rows = await topIndustry(from, to, long ? 1500 : 400);
+  const rows = await retryOnce(() => topIndustry(from, to, long ? 1500 : 400));
   const top = pickTop(rows as IndustryRow[], long ? 40 : 30, long ? 8 : 6, 4);
   if (top.length < 3) throw new Error(`${term}重要行业事件不足，暂不生成报告`);
-  const [macro, comp] = await Promise.all([getMacroDashboard(to), getCompetitorDashboard(to)]);
+  const [macro, comp] = await retryOnce(() => Promise.all([getMacroDashboard(to), getCompetitorDashboard(to)]));
 
   const numbers: IndustryWeekly["numbers"] = [
     ...macro.macro.filter(m => m.price !== null).map(m => ({
@@ -90,10 +94,17 @@ sections 只写${term}有事件的分类，分类 key 取自：${CATEGORIES.map(
   let parsed: Record<string, unknown> | null = null;
   let lastError = "";
   for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
-    const result = await invokeOpenRouter({
-      model, maxTokens: 5000, timeoutMs: 150_000,
-      messages: [{ role: "system", content: system }, { role: "user", content: user }],
-    }, "行业周报");
+    let result: Awaited<ReturnType<typeof invokeOpenRouter>>;
+    try {
+      result = await invokeOpenRouter({
+        model, maxTokens: 5000, timeoutMs: 150_000,
+        messages: [{ role: "system", content: system }, { role: "user", content: user }],
+      }, "行业周报");
+    } catch (error) {
+      // A failed call (network, upstream 5xx) gets the same second try as an unreadable answer.
+      lastError = String((error as Error)?.message || error);
+      continue;
+    }
     const content = result.choices?.[0]?.message?.content;
     const text = typeof content === "string" ? content : Array.isArray(content) ? content.map(c => ("text" in c ? c.text : "")).join("") : "";
     try { parsed = extractJson(text); } catch (error) { lastError = String((error as Error).message); }
