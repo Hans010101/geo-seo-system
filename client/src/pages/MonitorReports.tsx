@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useRole } from "@/hooks/useRole";
 import { ReportDateRange } from "@/components/ReportDateRange";
-import { reportDateRangeSchema, reportKindLabel, reportPeriodDates, weeklyPeriodOf } from "@shared/report-period";
+import { previousMonthPeriod, reportDateRangeSchema, reportKindLabel, reportPeriodDates, weeklyPeriodOf } from "@shared/report-period";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -219,14 +219,14 @@ export default function MonitorReports() {
               size="sm"
               variant="outline"
               disabled={generate.isPending}
-              onClick={() => generate.mutate({ reportType: "monthly" })}
+              onClick={() => generate.mutate({ reportType: "monthly", period: previousMonthPeriod(Date.now()).reportPeriod })}
             >
               {generate.isPending ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
               ) : (
                 <RefreshCw className="h-3.5 w-3.5 mr-1" />
               )}
-              生成本月月报
+              生成上月月报
             </Button>
           </div>
         )}

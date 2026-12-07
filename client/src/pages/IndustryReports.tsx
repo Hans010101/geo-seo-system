@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ReportDateRange } from "@/components/ReportDateRange";
-import { reportDateRangeSchema, reportPeriodDates, weeklyPeriodOf } from "@shared/report-period";
+import { previousMonthPeriod, reportDateRangeSchema, reportPeriodDates, weeklyPeriodOf } from "@shared/report-period";
 import { CATEGORY_TONE, bjDay, bjTime } from "@/lib/industryFormat";
 import { Download, Globe2, Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
@@ -83,9 +83,9 @@ export default function IndustryReports() {
               {pendingType === "weekly" ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5 mr-1" />}
               生成所选周期周报
             </Button>
-            <Button size="sm" variant="outline" disabled={gen.isPending} onClick={() => gen.mutate({ reportType: "monthly" })}>
+            <Button size="sm" variant="outline" disabled={gen.isPending} onClick={() => gen.mutate({ reportType: "monthly", month: previousMonthPeriod(Date.now()).reportPeriod })}>
               {pendingType === "monthly" ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5 mr-1" />}
-              生成本月月报
+              生成上月月报
             </Button>
           </div>
         )}
@@ -124,7 +124,7 @@ export default function IndustryReports() {
           {!activeId || detailLoading || !data ? (
             <Card>
               <CardContent className="py-16 text-center text-sm text-muted-foreground">
-                {activeId && detailLoading ? <Loader2 className="h-5 w-5 animate-spin inline" /> : "暂无报告。选择起止日期后生成周报，或点击「生成本月月报」"}
+                {activeId && detailLoading ? <Loader2 className="h-5 w-5 animate-spin inline" /> : "暂无报告。选择起止日期后生成周报，或点击「生成上月月报」"}
               </CardContent>
             </Card>
           ) : (

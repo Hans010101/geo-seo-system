@@ -59,6 +59,11 @@ export function monthlyPeriodOf(refMs: number): ReportPeriod {
   };
 }
 
+/** The last full calendar month before the one containing `refMs` (Beijing time): what a 月报 made now covers. */
+export function previousMonthPeriod(refMs: number): ReportPeriod {
+  return monthlyPeriodOf(monthlyPeriodOf(refMs).startMs - 1);
+}
+
 export function parsePeriod(reportType: ReportType, period: string): ReportPeriod {
   if (reportType === "monthly") {
     const m = period.match(/^(\d{4})-(\d{2})$/);

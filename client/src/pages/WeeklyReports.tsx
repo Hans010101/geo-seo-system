@@ -7,6 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useState } from "react";
 import { ReportDateRange } from "@/components/ReportDateRange";
 import {
+  previousMonthPeriod,
   reportDateRangeSchema,
   reportKindLabel,
   reportPeriodDates,
@@ -138,14 +139,14 @@ export default function WeeklyReports() {
               size="sm"
               variant="outline"
               disabled={generateMutation.isPending}
-              onClick={() => generateMutation.mutate({ reportType: "monthly" })}
+              onClick={() => generateMutation.mutate({ reportType: "monthly", month: previousMonthPeriod(Date.now()).reportPeriod })}
             >
               {pendingType === "monthly" ? (
                 <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
               ) : (
                 <RefreshCw className="h-3.5 w-3.5 mr-1" />
               )}
-              生成本月月报
+              生成上月月报
             </Button>
           </div>
         )}
@@ -222,7 +223,7 @@ export default function WeeklyReports() {
                     <FileBarChart className="h-12 w-12 mx-auto text-muted-foreground/30 mb-4" />
                     <h3 className="text-lg font-medium mb-2">暂无报告</h3>
                     <p className="text-sm text-muted-foreground">
-                      选择起止日期后生成周报，或点击「生成本月月报」
+                      选择起止日期后生成周报，或点击「生成上月月报」
                     </p>
                   </>
                 )}

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { dateRangePeriod, geoReportKey, monthlyPeriodOf, parsePeriod, reportPeriodDates, weeklyPeriodOf } from "../../shared/report-period";
+import { dateRangePeriod, geoReportKey, monthlyPeriodOf, parsePeriod, previousMonthPeriod, reportPeriodDates, weeklyPeriodOf } from "../../shared/report-period";
 
 it("uses Beijing Friday–Thursday weeks and validates custom ranges without changing calendar months", () => {
   const friday = Date.parse("2026-10-02T00:00:00+08:00");
@@ -56,4 +56,14 @@ it("compares a running period with the same elapsed stretch of the previous one"
   const week = weeklyPeriodOf(day("2026-10-30"));
   const weekly = comparisonWindow(week, week.endMs + 1);
   expect([weekly.prevStartMs, weekly.prevEndMs]).toEqual([day("2026-10-23"), day("2026-10-30")]);
+});
+
+it("「生成上月月报」 covers the last full month in Beijing time, across year ends", () => {
+  expect(previousMonthPeriod(Date.parse("2026-12-07T10:00:00+08:00")).reportPeriod).toBe("2026-11");
+  expect(previousMonthPeriod(Date.parse("2026-12-01T00:30:00+08:00")).reportPeriod).toBe("2026-11");
+  // 2026-11-30 23:30 UTC is already 12-01 in Beijing.
+  expect(previousMonthPeriod(Date.parse("2026-11-30T23:30:00Z")).reportPeriod).toBe("2026-11");
+  expect(previousMonthPeriod(Date.parse("2027-01-03T09:00:00+08:00")).reportPeriod).toBe("2026-12");
+  const nov = previousMonthPeriod(Date.parse("2026-12-07T10:00:00+08:00"));
+  expect([nov.startMs, nov.endMs]).toEqual([Date.parse("2026-11-01T00:00:00+08:00"), Date.parse("2026-12-01T00:00:00+08:00")]);
 });
