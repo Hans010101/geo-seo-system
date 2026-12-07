@@ -7,6 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useState } from "react";
 import { ReportDateRange } from "@/components/ReportDateRange";
 import {
+  parsePeriod,
   previousMonthPeriod,
   reportDateRangeSchema,
   reportKindLabel,
@@ -21,6 +22,13 @@ import {
   SEVERITY_COLORS,
   type Platform,
 } from "@shared/geo-types";
+
+// A month label ("2026-11") reads as its own dates, so it is not mistaken for the comparison month.
+function periodRangeLabel(period: string | null | undefined): string {
+  if (!period || !/^\d{4}-\d{2}$/.test(period)) return period ?? "";
+  const { startDate, endDate } = reportPeriodDates(parsePeriod("monthly", period));
+  return `${period}（${startDate} ~ ${endDate}）`;
+}
 
 export default function WeeklyReports() {
   const { canEdit } = useRole();
@@ -241,9 +249,9 @@ export default function WeeklyReports() {
                       GEO {kind}总览
                     </CardTitle>
                     <p className="text-xs text-muted-foreground mt-1">
-                      {reportDetail.reportPeriod}
+                      {periodRangeLabel(reportDetail.reportPeriod)}
                       {(reportDetail.summaryMetrics as any)?.previousPeriod
-                        ? `　环比：${(reportDetail.summaryMetrics as any).previousPeriod}`
+                        ? `　${kind === "月报" ? "对比上月" : "对比上期"}：${(reportDetail.summaryMetrics as any).previousPeriod}`
                         : ""}
                     </p>
                   </div>
