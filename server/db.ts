@@ -1696,7 +1696,9 @@ export async function listMonitorReports(limit = 50) {
       createdAt: monitorReports.createdAt,
     })
     .from(monitorReports)
-    .orderBy(desc(monitorReports.periodStart), desc(monitorReports.id))
+    // Newest generated first (as on the GEO and 行业 report pages): a report just made — e.g. last
+    // month's 月报 — is at the top and opens by default after a reload.
+    .orderBy(desc(monitorReports.generatedAt), desc(monitorReports.id))
     .limit(limit);
 }
 
