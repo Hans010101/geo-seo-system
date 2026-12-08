@@ -5,10 +5,10 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRef, useState } from "react";
-import { downloadElementPdf } from "@/lib/monitorReportExport";
+import { downloadReportPdf } from "@/lib/reportPdf";
 import { ReportDateRange } from "@/components/ReportDateRange";
 import {
-  parsePeriod,
+  periodRangeLabel,
   previousMonthPeriod,
   reportDateRangeSchema,
   reportKindLabel,
@@ -23,13 +23,6 @@ import {
   SEVERITY_COLORS,
   type Platform,
 } from "@shared/geo-types";
-
-// A month label ("2026-11") reads as its own dates, so it is not mistaken for the comparison month.
-function periodRangeLabel(period: string | null | undefined): string {
-  if (!period || !/^\d{4}-\d{2}$/.test(period)) return period ?? "";
-  const { startDate, endDate } = reportPeriodDates(parsePeriod("monthly", period));
-  return `${period}（${startDate} ~ ${endDate}）`;
-}
 
 export default function WeeklyReports() {
   const { canEdit } = useRole();
@@ -79,9 +72,10 @@ export default function WeeklyReports() {
     if (!reportDetail || !reportRef.current) return;
     setPdfBusy(true);
     try {
-      await downloadElementPdf(reportRef.current, `GEO${kind}_${reportDetail.reportPeriod || activeWeek}.pdf`, {
-        title: `GEO ${kind} ${reportDetail.reportPeriod || activeWeek}`,
-        subject: "GEO report",
+      await downloadReportPdf(reportRef.current, `GEO${kind}_${reportDetail.reportPeriod || activeWeek}.pdf`, {
+        title: `GEO ${kind}`,
+        period: periodRangeLabel(reportDetail.reportPeriod || activeWeek),
+        generatedAt: reportDetail.generatedAt,
       });
     } catch (error) {
       toast.error(`PDF 生成失败：${(error as Error).message}`);

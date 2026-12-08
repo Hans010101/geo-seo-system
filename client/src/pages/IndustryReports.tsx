@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { downloadReportPdf } from "@/lib/reportPdf";
 import { Link } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useRole } from "@/hooks/useRole";
@@ -7,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ReportDateRange } from "@/components/ReportDateRange";
-import { previousMonthPeriod, reportDateRangeSchema, reportPeriodDates, weeklyPeriodOf } from "@shared/report-period";
+import { periodRangeLabel, previousMonthPeriod, reportDateRangeSchema, reportPeriodDates, weeklyPeriodOf } from "@shared/report-period";
 import { CATEGORY_TONE, bjDay, bjTime } from "@/lib/industryFormat";
 import { Download, Globe2, Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
@@ -51,6 +52,24 @@ export default function IndustryReports() {
     onError: e => toast.error(e.message),
   });
   const pendingType = gen.isPending ? (gen.variables?.reportType ?? "weekly") : null;
+
+  const reportRef = useRef<HTMLDivElement>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const exportPdf = async () => {
+    if (!data || !reportRef.current) return;
+    setPdfBusy(true);
+    try {
+      await downloadReportPdf(reportRef.current, `行业${data.kind || "周报"}_${periodText(data).replace(/\s/g, "")}.pdf`, {
+        title: `行业${data.kind || "周报"}`,
+        period: periodRangeLabel(periodText(data)),
+        generatedAt: data.generatedAt,
+      });
+    } catch (error) {
+      toast.error(`PDF 生成失败：${(error as Error).message}`);
+    } finally {
+      setPdfBusy(false);
+    }
+  };
 
   const exportMd = () => {
     if (!data) return;
@@ -128,7 +147,7 @@ export default function IndustryReports() {
               </CardContent>
             </Card>
           ) : (
-            <Card>
+            <Card ref={reportRef}>
               <CardContent className="p-6 space-y-5">
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div className="min-w-0">
@@ -137,7 +156,12 @@ export default function IndustryReports() {
                     </div>
                     <h2 className="text-xl font-bold mt-1">{data.headline}</h2>
                   </div>
-                  <Button variant="outline" size="sm" onClick={exportMd}><Download className="h-3.5 w-3.5 mr-1.5" />Markdown</Button>
+                  <div className="flex gap-2" data-pdf-skip>
+                    <Button variant="outline" size="sm" onClick={() => void exportPdf()} disabled={pdfBusy}>
+                      {pdfBusy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Download className="h-3.5 w-3.5 mr-1.5" />}PDF
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={exportMd}><Download className="h-3.5 w-3.5 mr-1.5" />Markdown</Button>
+                  </div>
                 </div>
                 <p className="text-sm leading-relaxed">{data.overview}</p>
                 <div className="grid gap-2 grid-cols-2 md:grid-cols-4">

@@ -1,4 +1,6 @@
 import type { CellValue, Worksheet } from "exceljs";
+import { downloadReportPdf } from "./reportPdf";
+import { periodRangeLabel } from "@shared/report-period";
 
 type ReportRecord = {
   reportType: "weekly" | "monthly";
@@ -452,86 +454,9 @@ export async function downloadMonitorReportPdf(
   report: ReportRecord,
   reportElement: HTMLElement
 ) {
-  await downloadElementPdf(reportElement, filename(report, "pdf"), {
-    title: `${report.reportPeriod} sentiment report`,
-    subject: "GEO+SEO sentiment monitoring report",
+  await downloadReportPdf(reportElement, filename(report, "pdf"), {
+    title: `舆情${report.reportType === "weekly" ? "周报" : "月报"}`,
+    period: periodRangeLabel(report.reportPeriod),
+    generatedAt: report.generatedAt,
   });
-}
-
-/**
- * Render a page element to an A4 PDF (sliced across pages) and save it. Elements marked
- * data-pdf-skip (e.g. the download buttons) are left out of the image.
- */
-export async function downloadElementPdf(
-  reportElement: HTMLElement,
-  fileName: string,
-  meta: { title: string; subject: string }
-) {
-  const [{ toCanvas }, { jsPDF }] = await Promise.all([
-    import("html-to-image"),
-    import("jspdf"),
-  ]);
-  const canvas = await toCanvas(reportElement, {
-    backgroundColor: "#ffffff",
-    cacheBust: true,
-    canvasWidth: reportElement.scrollWidth,
-    canvasHeight: reportElement.scrollHeight,
-    pixelRatio: Math.min(2, Math.max(1.25, window.devicePixelRatio || 1)),
-    filter: node => !(node instanceof HTMLElement && node.dataset.pdfSkip !== undefined),
-  });
-
-  const pdf = new jsPDF({
-    orientation: "portrait",
-    unit: "mm",
-    format: "a4",
-    compress: true,
-  });
-  const marginMm = 8;
-  const contentWidthMm = pdf.internal.pageSize.getWidth() - marginMm * 2;
-  const contentHeightMm = pdf.internal.pageSize.getHeight() - marginMm * 2;
-  const pixelsPerPage = Math.max(
-    1,
-    Math.floor((canvas.width * contentHeightMm) / contentWidthMm)
-  );
-
-  for (
-    let sourceY = 0, page = 0;
-    sourceY < canvas.height;
-    sourceY += pixelsPerPage, page++
-  ) {
-    const sliceHeight = Math.min(pixelsPerPage, canvas.height - sourceY);
-    const pageCanvas = document.createElement("canvas");
-    pageCanvas.width = canvas.width;
-    pageCanvas.height = sliceHeight;
-    const context = pageCanvas.getContext("2d");
-    if (!context) throw new Error("浏览器无法创建 PDF 画布");
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
-    context.drawImage(
-      canvas,
-      0,
-      sourceY,
-      canvas.width,
-      sliceHeight,
-      0,
-      0,
-      canvas.width,
-      sliceHeight
-    );
-    if (page > 0) pdf.addPage();
-    const imageHeightMm = (sliceHeight * contentWidthMm) / canvas.width;
-    pdf.addImage(
-      pageCanvas.toDataURL("image/jpeg", 0.92),
-      "JPEG",
-      marginMm,
-      marginMm,
-      contentWidthMm,
-      imageHeightMm,
-      undefined,
-      "FAST"
-    );
-  }
-
-  pdf.setProperties({ ...meta, creator: "GEO+SEO System" });
-  pdf.save(fileName);
 }

@@ -86,6 +86,13 @@ export function parsePeriod(reportType: ReportType, period: string): ReportPerio
   return weeklyPeriodOf(monday + 4 * DAY_MS - TZ_MS);
 }
 
+/** "2026-11" → "2026-11（2026-11-01 ~ 2026-11-30）", so a month is not mistaken for its comparison month. */
+export function periodRangeLabel(period: string | null | undefined): string {
+  if (!period || !/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return period ?? "";
+  const { startDate, endDate } = reportPeriodDates(parsePeriod("monthly", period));
+  return `${period}（${startDate} ~ ${endDate}）`;
+}
+
 // Fits the existing 16-character GEO report key and keeps different date ranges separate.
 export const geoReportKey = (p: ReportPeriod) => p.reportPeriod.replace(/\D/g, "");
 
