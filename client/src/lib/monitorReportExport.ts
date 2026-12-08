@@ -452,6 +452,21 @@ export async function downloadMonitorReportPdf(
   report: ReportRecord,
   reportElement: HTMLElement
 ) {
+  await downloadElementPdf(reportElement, filename(report, "pdf"), {
+    title: `${report.reportPeriod} sentiment report`,
+    subject: "GEO+SEO sentiment monitoring report",
+  });
+}
+
+/**
+ * Render a page element to an A4 PDF (sliced across pages) and save it. Elements marked
+ * data-pdf-skip (e.g. the download buttons) are left out of the image.
+ */
+export async function downloadElementPdf(
+  reportElement: HTMLElement,
+  fileName: string,
+  meta: { title: string; subject: string }
+) {
   const [{ toCanvas }, { jsPDF }] = await Promise.all([
     import("html-to-image"),
     import("jspdf"),
@@ -462,6 +477,7 @@ export async function downloadMonitorReportPdf(
     canvasWidth: reportElement.scrollWidth,
     canvasHeight: reportElement.scrollHeight,
     pixelRatio: Math.min(2, Math.max(1.25, window.devicePixelRatio || 1)),
+    filter: node => !(node instanceof HTMLElement && node.dataset.pdfSkip !== undefined),
   });
 
   const pdf = new jsPDF({
@@ -516,10 +532,6 @@ export async function downloadMonitorReportPdf(
     );
   }
 
-  pdf.setProperties({
-    title: `${report.reportPeriod} sentiment report`,
-    subject: "GEO+SEO sentiment monitoring report",
-    creator: "GEO+SEO System",
-  });
-  pdf.save(filename(report, "pdf"));
+  pdf.setProperties({ ...meta, creator: "GEO+SEO System" });
+  pdf.save(fileName);
 }

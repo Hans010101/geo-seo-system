@@ -4,7 +4,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { downloadElementPdf } from "@/lib/monitorReportExport";
 import { ReportDateRange } from "@/components/ReportDateRange";
 import {
   parsePeriod,
@@ -71,6 +72,23 @@ export default function WeeklyReports() {
         reportDetail.reportPeriod || reportDetail.reportWeek
       )
     : "周报";
+
+  const reportRef = useRef<HTMLDivElement>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const handleExportPDF = async () => {
+    if (!reportDetail || !reportRef.current) return;
+    setPdfBusy(true);
+    try {
+      await downloadElementPdf(reportRef.current, `GEO${kind}_${reportDetail.reportPeriod || activeWeek}.pdf`, {
+        title: `GEO ${kind} ${reportDetail.reportPeriod || activeWeek}`,
+        subject: "GEO report",
+      });
+    } catch (error) {
+      toast.error(`PDF 生成失败：${(error as Error).message}`);
+    } finally {
+      setPdfBusy(false);
+    }
+  };
 
   const handleExportJSON = () => {
     if (!reportDetail) return;
@@ -240,7 +258,7 @@ export default function WeeklyReports() {
           )}
 
           {activeWeek && reportDetail && (
-            <div className="space-y-4">
+            <div ref={reportRef} className="space-y-4 bg-background">
               {/* Summary */}
               <Card>
                 <CardHeader className="pb-3 flex-row flex-wrap items-start justify-between gap-3 space-y-0">
@@ -255,7 +273,20 @@ export default function WeeklyReports() {
                         : ""}
                     </p>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex gap-2" data-pdf-skip>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleExportPDF()}
+                      disabled={pdfBusy}
+                    >
+                      {pdfBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5 mr-1.5" />
+                      )}
+                      PDF
+                    </Button>
                     <Button
                       variant="outline"
                       size="sm"
