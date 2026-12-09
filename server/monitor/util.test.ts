@@ -4,6 +4,7 @@ import {
   keywordMatchesText,
   monitorArticleMatchesKeywords,
   monitorContentHash,
+  normalizeUrl,
   monitorPublishedAtFreshness,
   parseSerperDate,
 } from "./util";
@@ -57,5 +58,19 @@ describe("monitor freshness", () => {
     expect(monitorArticleMatchesKeywords(["孙宇晨"], "孙宇晨谈波场", "最新行业动态")).toBe(true);
     expect(monitorArticleMatchesKeywords(["TRON"], "奥迪 e-tron 试驾", "新车体验")).toBe(false);
     expect(monitorArticleMatchesKeywords(["TRON"], "TRON network activity rises", "crypto market")).toBe(true);
+  });
+});
+
+describe("normalizeUrl for 百度有驾 links", () => {
+  it("sends article links to the Baidu feed landing page", () => {
+    const out = normalizeUrl("https://yoojia.baidu.com/app/tuwen/index?nid=9750637860047628407");
+    expect(out).toBe("https://mbd.baidu.com/newspage/data/landingshare?nid=news_9750637860047628407");
+    expect(normalizeUrl(out)).toBe(out);
+  });
+
+  it("leaves video links and other pages alone", () => {
+    const video = "https://yoojia.baidu.com/app/video-detail/index?nid=13048190068522331283";
+    expect(normalizeUrl(video)).toBe(video);
+    expect(normalizeUrl("https://yoojia.baidu.com/app/tuwen/index?nid=abc")).toBe("https://yoojia.baidu.com/app/tuwen/index?nid=abc");
   });
 });

@@ -67,7 +67,13 @@ export function monitorContentHash(content: string): string {
 // Normalize a URL for dedup: drop protocol-insignificant bits, tracking params, fragment, trailing slash.
 export function normalizeUrl(raw: string): string {
   try {
-    const u = new URL(raw.trim());
+    let u = new URL(raw.trim());
+    // 百度有驾的图文页只展示汽车内容，其余文章一律显示「已删除」；同一 nid 改用百度信息流落地页。
+    const yoojiaNid = /^(www\.)?yoojia\.baidu\.com$/i.test(u.hostname) && u.pathname.startsWith("/app/tuwen/")
+      ? u.searchParams.get("nid") : null;
+    if (yoojiaNid && /^\d+$/.test(yoojiaNid)) {
+      u = new URL(`https://mbd.baidu.com/newspage/data/landingshare?nid=news_${yoojiaNid}`);
+    }
     u.hash = "";
     u.hostname = u.hostname.toLowerCase().replace(/^www\./, "");
     const dropParam = (k: string) =>
