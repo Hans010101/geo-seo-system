@@ -44,7 +44,7 @@ export default function SpecialTopics() {
       {isLoading || !data ? <Skeleton className="h-64 w-full" /> : <Dashboard d={data.dashboard} established={established} />}
 
       <div className="border-t pt-4">
-        <div className="flex items-end gap-1 border-b overflow-x-auto">
+        <div className="flex items-end gap-1 border-b overflow-x-auto overflow-y-hidden">
           {tabs.map(t => (
             <button key={t.slug} onClick={() => setActive(t.slug)}
               className={`px-4 py-2 text-[15px] whitespace-nowrap border-b-2 -mb-px ${t.slug === active ? "border-primary font-semibold text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
@@ -193,7 +193,7 @@ function TopicView({ topic }: { topic: Topic }) {
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
-            <tr className="border-b text-muted-foreground">
+            <tr className="border-b text-muted-foreground whitespace-nowrap">
               <th className="py-2 pr-2 text-left font-normal w-12">序号</th>
               <th className="py-2 pr-4 text-left font-normal">标题</th>
               <th className="py-2 pr-3 text-left font-normal">平台</th>
@@ -213,12 +213,12 @@ function TopicView({ topic }: { topic: Topic }) {
             ) : rows.map(e => (
               <tr key={e.seq} className={`border-b ${e.linkStatus === "dead" ? "bg-red-50" : ""}`}>
                 <td className="py-2.5 pr-2 align-top tabular-nums text-muted-foreground">{e.seq}</td>
-                <td className="py-2.5 pr-4 align-top max-w-[460px]">
+                <td className="py-2.5 pr-4 align-top min-w-[260px] max-w-[460px]">
                   <button onClick={() => setOpen(e)} className="text-left line-clamp-2 hover:text-primary">{e.title}</button>
                 </td>
                 <td className="py-2.5 pr-3 align-top"><span className="rounded border bg-muted/40 px-1.5 py-0.5 text-xs whitespace-nowrap">{e.platform || "—"}</span></td>
                 <td className="py-2.5 pr-3 align-top whitespace-nowrap tabular-nums">{bjTime(e.publishedAt)}</td>
-                <td className="py-2.5 pr-3 align-top max-w-[200px] truncate" title={e.author ?? ""}>{e.author || "—"}</td>
+                <td className="py-2.5 pr-3 align-top max-w-[180px] truncate" title={e.author ?? ""}>{e.author || "—"}</td>
                 <td className="py-2.5 pr-3 align-top tabular-nums">{e.readCount === null ? "—" : e.readCount.toLocaleString()}</td>
                 <td className="py-2.5 pr-3 align-top whitespace-nowrap">
                   {e.linkStatus === "dead" ? <span className="text-red-600">已失效</span> : e.complained ? "已投诉" : ""}
