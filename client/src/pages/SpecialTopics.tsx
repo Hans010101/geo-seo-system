@@ -83,10 +83,10 @@ function Dashboard({ d, established }: { d: Overview["dashboard"]; established: 
           return (
             <div key={k.key} className="rounded-md bg-muted/40 px-3 py-2">
               <div className="text-xs text-muted-foreground">{k.label}</div>
-              <div className="flex items-baseline gap-2">
+              <div className="flex items-baseline gap-x-2 flex-wrap">
                 <span className="text-2xl font-semibold tabular-nums">{k.value.toLocaleString()}</span>
                 {k.prev !== null && (k.prev > 0 || k.value > 0) && (
-                  <span className={`text-xs ${up && k.badWhenUp ? "text-red-600" : down && k.badWhenUp ? "text-emerald-600" : "text-muted-foreground"}`}>
+                  <span className={`text-xs whitespace-nowrap ${up && k.badWhenUp ? "text-red-600" : down && k.badWhenUp ? "text-emerald-600" : "text-muted-foreground"}`}>
                     上期{k.prev}{up ? "↑" : down ? "↓" : ""}
                   </span>
                 )}
