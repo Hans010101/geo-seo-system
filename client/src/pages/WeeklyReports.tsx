@@ -98,7 +98,7 @@ export default function WeeklyReports() {
     const summary = reportDetail.summaryMetrics as any;
     const platforms = (reportDetail.platformBreakdown as any[]) || [];
 
-    let csv = `报告周期,${reportDetail.reportPeriod}\n指标,数值${summary?.previous ? ",上月同期" : ""}\n`;
+    let csv = `报告周期,${reportDetail.reportPeriod}\n指标,数值${summary?.previous ? (kind === "月报" ? ",上月" : ",上期") : ""}\n`;
     if (summary) {
       const prev = summary.previous;
       const row = (label: string, key: string, unit = "") =>

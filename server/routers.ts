@@ -2127,9 +2127,10 @@ const weeklyReportsRouter = router({
       const endTime = period.endMs - 1; // Existing GEO queries use an inclusive upper bound.
 
       const current = await db.getDashboardSummary(startTime, endTime);
-      // 月报附上月环比；本月未过完时只比上月同期（如 11/1–11/11 对 10/1–10/11）。
+      // 附上期对比：月报比上月、周报和自选区间比紧挨着的上一段等长时间；本期未过完时只比上期同期
+      // （如 11/1–11/11 对 10/1–10/11）。
       let summary: typeof current & { previous?: typeof current; previousPeriod?: string } = current;
-      if (period.reportType === "monthly" && current) {
+      if (current) {
         const win = comparisonWindow(period, Date.now());
         const previous = await db.getDashboardSummary(win.prevStartMs, win.prevEndMs - 1);
         summary = {
