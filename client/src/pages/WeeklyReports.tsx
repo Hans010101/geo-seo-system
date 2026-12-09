@@ -4,8 +4,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useRef, useState } from "react";
-import { downloadReportPdf } from "@/lib/reportPdf";
+import { useState } from "react";
+import { downloadReportDoc } from "@/lib/reportDoc";
+import { geoReportDoc } from "@/lib/reportDocs";
 import { ReportDateRange } from "@/components/ReportDateRange";
 import {
   periodRangeLabel,
@@ -66,17 +67,12 @@ export default function WeeklyReports() {
       )
     : "周报";
 
-  const reportRef = useRef<HTMLDivElement>(null);
   const [pdfBusy, setPdfBusy] = useState(false);
   const handleExportPDF = async () => {
-    if (!reportDetail || !reportRef.current) return;
+    if (!reportDetail) return;
     setPdfBusy(true);
     try {
-      await downloadReportPdf(reportRef.current, `GEO${kind}_${reportDetail.reportPeriod || activeWeek}.pdf`, {
-        title: `GEO ${kind}`,
-        period: periodRangeLabel(reportDetail.reportPeriod || activeWeek),
-        generatedAt: reportDetail.generatedAt,
-      });
+      await downloadReportDoc(geoReportDoc(reportDetail, kind));
     } catch (error) {
       toast.error(`PDF 生成失败：${(error as Error).message}`);
     } finally {
@@ -252,7 +248,7 @@ export default function WeeklyReports() {
           )}
 
           {activeWeek && reportDetail && (
-            <div ref={reportRef} className="space-y-4 bg-background">
+            <div className="space-y-4">
               {/* Summary */}
               <Card>
                 <CardHeader className="pb-3 flex-row flex-wrap items-start justify-between gap-3 space-y-0">
@@ -267,7 +263,7 @@ export default function WeeklyReports() {
                         : ""}
                     </p>
                   </div>
-                  <div className="flex gap-2" data-pdf-skip>
+                  <div className="flex gap-2">
                     <Button
                       variant="outline"
                       size="sm"

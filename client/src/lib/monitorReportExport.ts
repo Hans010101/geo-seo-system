@@ -1,6 +1,6 @@
 import type { CellValue, Worksheet } from "exceljs";
-import { downloadReportPdf } from "./reportPdf";
-import { periodRangeLabel } from "@shared/report-period";
+import { downloadReportDoc } from "./reportDoc";
+import { monitorReportDoc, type MonitorReportLike } from "./reportDocs";
 
 type ReportRecord = {
   reportType: "weekly" | "monthly";
@@ -450,13 +450,6 @@ export async function downloadMonitorReportExcel(
   );
 }
 
-export async function downloadMonitorReportPdf(
-  report: ReportRecord,
-  reportElement: HTMLElement
-) {
-  await downloadReportPdf(reportElement, filename(report, "pdf"), {
-    title: `舆情${report.reportType === "weekly" ? "周报" : "月报"}`,
-    period: periodRangeLabel(report.reportPeriod),
-    generatedAt: report.generatedAt,
-  });
+export async function downloadMonitorReportPdf(report: MonitorReportLike) {
+  await downloadReportDoc(monitorReportDoc(report));
 }

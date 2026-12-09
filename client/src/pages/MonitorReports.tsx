@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Link } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useRole } from "@/hooks/useRole";
@@ -96,7 +96,6 @@ export default function MonitorReports() {
   });
   const [dateRange, setDateRange] = useState(() => reportPeriodDates(weeklyPeriodOf(Date.now())));
   const [exporting, setExporting] = useState<"excel" | "pdf" | null>(null);
-  const reportExportRef = useRef<HTMLDivElement>(null);
 
   const { data: reports, isLoading } = trpc.monitor.listReports.useQuery({
     limit: 60,
@@ -163,8 +162,7 @@ export default function MonitorReports() {
       if (format === "excel") {
         await downloadMonitorReportExcel(report as any, d);
       } else {
-        if (!reportExportRef.current) throw new Error("报告内容尚未渲染完成");
-        await downloadMonitorReportPdf(report as any, reportExportRef.current);
+        await downloadMonitorReportPdf(report as any);
       }
       toast.success(`${format === "excel" ? "Excel" : "PDF"} 报告已下载`);
     } catch (error) {
@@ -338,7 +336,7 @@ export default function MonitorReports() {
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-              <div ref={reportExportRef} className="space-y-4 bg-background">
+              <div className="space-y-4">
                 {/* 总览 KPI */}
                 <Card>
                   <CardHeader className="pb-2">
