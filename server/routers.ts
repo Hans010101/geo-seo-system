@@ -3222,6 +3222,18 @@ const industryRouter = router({
 });
 
 // ==================== App Router ====================
+const specialRouter = router({
+  overview: protectedProcedure.query(async () => {
+    const { listSpecialTopics, specialDashboard } = await import("./special-topics");
+    const [topics, dashboard] = await Promise.all([listSpecialTopics(), specialDashboard()]);
+    return { ...topics, dashboard };
+  }),
+  entries: protectedProcedure.input(z.object({ slug: z.string().max(80) })).query(async ({ input }) => {
+    const { listSpecialEntries } = await import("./special-topics");
+    return listSpecialEntries(input.slug);
+  }),
+});
+
 export const appRouter = router({
   system: systemRouter,
   auth: router({
@@ -3256,6 +3268,7 @@ export const appRouter = router({
   users: usersRouter,
   notifications: notificationsRouter,
   monitor: monitorRouter,
+  special: specialRouter,
   external: externalRouter,
   market: marketRouter,
   industry: industryRouter,

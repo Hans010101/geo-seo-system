@@ -51,6 +51,7 @@ const primaryGroups: NavGroup[] = [
       { label: "舆情列表", path: "/sentiment-monitor" },
       { label: "联动分析", path: "/sentiment-monitor/penetration" },
       { label: "预警与处置", path: "/alerts" },
+      { label: "专项处置", path: "/special-topics" },
       { label: "监控关键词", path: "/config/monitor-keywords" },
       { label: "百分点数据", path: "/external/percent" },
     ],

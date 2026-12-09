@@ -27,6 +27,7 @@ const ConfigCollection = lazy(() => import("./pages/ConfigCollection"));
 const ConfigUsers = lazy(() => import("./pages/ConfigUsers"));
 const ConfigNotifications = lazy(() => import("./pages/ConfigNotifications"));
 const SentimentMonitor = lazy(() => import("./pages/SentimentMonitor"));
+const SpecialTopics = lazy(() => import("./pages/SpecialTopics"));
 const SentimentPenetration = lazy(() => import("./pages/SentimentPenetration"));
 const MonitorReports = lazy(() => import("./pages/MonitorReports"));
 const ConfigMonitorKeywords = lazy(() => import("./pages/ConfigMonitorKeywords"));
@@ -57,6 +58,7 @@ function Router() {
           <Route path="/reports" component={WeeklyReports} />
           <Route path="/alerts" component={AlertCenter} />
           <Route path="/sentiment-monitor" component={SentimentMonitor} />
+          <Route path="/special-topics" component={SpecialTopics} />
           <Route path="/sentiment-monitor/penetration" component={SentimentPenetration} />
           <Route path="/sentiment-monitor/reports" component={MonitorReports} />
           <Route path="/config/questions" component={ConfigQuestions} />
