@@ -32,6 +32,7 @@ export const REPORT_DOC_CSS = `
   font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif;
   font-size:13px;line-height:1.7;-webkit-font-smoothing:antialiased}
 .rd-page *{box-sizing:border-box}
+.rd-page ul{list-style:disc}
 .rd-head{position:absolute;left:${SIDE}px;right:${SIDE}px;top:34px;display:flex;justify-content:space-between;align-items:center;
   font-size:11px;color:#6b7280;padding-bottom:10px;border-bottom:1px solid #e5e7eb}
 .rd-head b{color:${RED};letter-spacing:.1em;font-size:11.5px}
