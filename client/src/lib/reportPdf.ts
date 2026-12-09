@@ -36,10 +36,7 @@ function buildSheet(source: HTMLElement, meta: ReportPdfMeta): HTMLElement {
   const sheet = document.createElement("div");
   sheet.style.cssText = `position:fixed;left:-20000px;top:0;width:${LAYOUT_WIDTH}px;padding:28px 32px 8px;background:#fff;color:#111827;`;
   const style = document.createElement("style");
-  // Charts keep the pixel size they were drawn at on screen: scale them to the sheet instead.
   style.textContent = `
-    .pdf-sheet svg.recharts-surface{max-width:100%;height:auto}
-    .pdf-sheet .recharts-wrapper,.pdf-sheet .recharts-responsive-container{max-width:100%!important;height:auto!important}
     .pdf-sheet [data-pdf-skip]{display:none!important}
     .pdf-sheet a{color:inherit;text-decoration:none}
     .pdf-sheet .shadow,.pdf-sheet .shadow-sm,.pdf-sheet .shadow-md{box-shadow:none!important}`;
@@ -50,6 +47,23 @@ function buildSheet(source: HTMLElement, meta: ReportPdfMeta): HTMLElement {
   copy.style.boxShadow = "none";
   sheet.append(style, titleBlock(meta), copy);
   document.body.appendChild(sheet);
+  // Charts stretch to their box, so in a wider sheet they would grow (fonts too). Hold each at the
+  // size it has on screen, shrinking it only if the sheet's column is narrower.
+  const shown = source.querySelectorAll<SVGSVGElement>("svg.recharts-surface");
+  copy.querySelectorAll<SVGSVGElement>("svg.recharts-surface").forEach((svg, i) => {
+    const r = shown[i]?.getBoundingClientRect();
+    if (!r?.width || !r.height) return;
+    svg.style.width = `${r.width}px`;
+    svg.style.height = "auto";
+    svg.style.maxWidth = "100%";
+    svg.style.aspectRatio = `${r.width} / ${r.height}`;
+    for (let el = svg.parentElement; el && el !== copy; el = el.parentElement) {
+      if (!el.classList.contains("recharts-wrapper") && !el.classList.contains("recharts-responsive-container")) break;
+      el.style.width = "auto";
+      el.style.height = "auto";
+      el.style.maxWidth = "100%";
+    }
+  });
   return sheet;
 }
 
