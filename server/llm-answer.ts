@@ -34,4 +34,5 @@ export const REASONING_SETTINGS: Readonly<Record<string, { maxTokens: number; ef
   doubao: { maxTokens: 6_000, effort: "low" },
   // 2026-12-17: Yuanbao (tencent/hy4) reasons by default; low effort matches the app's default fast answers.
   yuanbao: { maxTokens: 6_000, effort: "low" },
+  wenxin: { maxTokens: 6_000, effort: "low" },
 };

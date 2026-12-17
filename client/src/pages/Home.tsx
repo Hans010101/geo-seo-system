@@ -48,7 +48,7 @@ function getTimeRange(range: TimeRange) {
 
 const ALERTS_PAGE_SIZE = 5;
 
-const DOMESTIC_PLATFORMS = ["deepseek", "tongyi", "zhipu", "kimi", "doubao", "minimax", "yuanbao"];
+const DOMESTIC_PLATFORMS = ["deepseek", "tongyi", "zhipu", "kimi", "doubao", "minimax", "yuanbao", "wenxin"];
 const INTERNATIONAL_PLATFORMS = ["chatgpt", "claude", "grok", "gemini"];
 
 export default function Home() {

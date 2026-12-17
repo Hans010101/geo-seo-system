@@ -275,32 +275,32 @@ describe("GEO Platform API", () => {
       await expect(caller.collections.batchTrigger()).rejects.toThrow("批量采集仅限 007 开发者账户");
     });
 
-    it("rejects Wenxin collection and re-enabling before any database write", async () => {
+    it("rejects Copilot collection and re-enabling before any database write", async () => {
       const caller = appRouter.createCaller(createDeveloperContext("hans.pan007@gmail.com"));
-      await expect(caller.collections.trigger({ questionId: "SYC-CN-01", platform: "wenxin" })).rejects.toThrow("文心一言已停用");
-      await expect(caller.collections.triggerAllQuestions({ platform: "wenxin" })).rejects.toThrow("文心一言已停用");
-      await expect(caller.platformConfigs.upsert({ platform: "wenxin", displayName: "文心一言", isEnabled: true })).rejects.toThrow("文心一言已停用");
+      await expect(caller.collections.trigger({ questionId: "SYC-CN-01", platform: "copilot" })).rejects.toThrow("Copilot已停用");
+      await expect(caller.collections.triggerAllQuestions({ platform: "copilot" })).rejects.toThrow("Copilot已停用");
+      await expect(caller.platformConfigs.upsert({ platform: "copilot", displayName: "Copilot", isEnabled: true })).rejects.toThrow("Copilot已停用");
     });
 
-    it("preserves historical Wenxin rows when retry is requested", async () => {
+    it("preserves historical Copilot rows when retry is requested", async () => {
       const caller = appRouter.createCaller(createDeveloperContext("hans.pan007@gmail.com"));
-      vi.spyOn(db, "getCollectionsByIds").mockResolvedValue([{ id: 7, platform: "wenxin", status: "failed" }] as any);
+      vi.spyOn(db, "getCollectionsByIds").mockResolvedValue([{ id: 7, platform: "copilot", status: "failed" }] as any);
       const update = vi.spyOn(db, "updateCollection").mockResolvedValue(undefined);
       try {
-        await expect(caller.collections.batchRetry({ ids: [7] })).rejects.toThrow("文心一言已停用");
+        await expect(caller.collections.batchRetry({ ids: [7] })).rejects.toThrow("Copilot已停用");
         expect(update).not.toHaveBeenCalled();
       } finally {
         vi.restoreAllMocks();
       }
     });
 
-    it("blocks old pending Wenxin work without calling any model provider", async () => {
+    it("blocks old pending Copilot work without calling any model provider", async () => {
       const caller = appRouter.createCaller(createDeveloperContext("hans.pan007@gmail.com"));
       vi.spyOn(db, "getBatchProgress").mockResolvedValue({ total: 1, completed: 0, failed: 0, pending: 1 } as any);
       vi.spyOn(claims, "claimClient").mockResolvedValue({} as any);
       vi.spyOn(claims, "expireExhaustedRows").mockResolvedValue(0);
       vi.spyOn(claims, "claimPendingRows")
-        .mockResolvedValueOnce([{ id: 7, questionId: "Q1", platform: "wenxin", attempts: 1 }])
+        .mockResolvedValueOnce([{ id: 7, questionId: "Q1", platform: "copilot", attempts: 1 }])
         .mockResolvedValue([]);
       vi.spyOn(db, "getQuestionById").mockResolvedValue({ questionId: "Q1", text: "Test", language: "zh-CN" } as any);
       const update = vi.spyOn(db, "updateCollection").mockResolvedValue(undefined);
@@ -308,7 +308,7 @@ describe("GEO Platform API", () => {
       try {
         const result = await caller.collections.executeNextBatch({ batchId: "old-batch" });
         expect(result.failed).toBe(1);
-        expect(update).toHaveBeenCalledWith(7, { status: "failed", errorMessage: "文心一言已停用，不再采集" });
+        expect(update).toHaveBeenCalledWith(7, { status: "failed", errorMessage: "Copilot已停用，不再采集" });
         expect(fetch).not.toHaveBeenCalled();
       } finally {
         vi.restoreAllMocks();

@@ -1,4 +1,4 @@
-// Platform types - 11 monitored AI platforms
+// Platform types - 12 monitored AI platforms
 export const PLATFORMS = [
   "chatgpt",
   "gemini",
@@ -11,12 +11,14 @@ export const PLATFORMS = [
   "zhipu",
   "grok",
   "yuanbao",
+  "wenxin",
 ] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
 // Retired platforms: no longer collected or shown as cards, but their historical collection records keep
-// their display metadata. Wenxin retired 2026-08-22; Copilot 2026-12-17 (it ran the same model as ChatGPT).
-export const RETIRED_PLATFORMS = ["wenxin", "copilot"] as const;
+// their display metadata. Copilot retired 2026-12-17 (it ran the same model as ChatGPT). Wenxin was retired
+// 2026-08-22 and brought back 2026-12-17 on ERNIE 5.5.
+export const RETIRED_PLATFORMS = ["copilot"] as const;
 export type RetiredPlatform = (typeof RETIRED_PLATFORMS)[number];
 export function isRetiredPlatform(platform: string): platform is RetiredPlatform {
   return (RETIRED_PLATFORMS as readonly string[]).includes(platform);
@@ -77,6 +79,8 @@ export const PLATFORM_OPENROUTER_MODELS: Record<Platform, string> = {
   grok: "x-ai/grok-4.6",
   // Tencent Yuanbao (腾讯元宝) answers with Hunyuan by default; HY4 is the current Hunyuan flagship on OpenRouter.
   yuanbao: "tencent/hy4",
+  // Baidu Wenxin (文心一言 / 文心助手); ERNIE 5.5 Flash is the current ERNIE generation on OpenRouter.
+  wenxin: "baidu/ernie-5.5-flash-preview",
 };
 
 // Platforms that are better served by Bailian (百炼) than OpenRouter

@@ -120,7 +120,7 @@ export default function ConfigPlatforms() {
   }, [platformList]);
 
   // Platforms to show per tab
-  const cnPlatforms = ["doubao", "kimi", "deepseek", "minimax", "tongyi", "zhipu", "yuanbao", "baichuan", "tiangong"];
+  const cnPlatforms = ["doubao", "kimi", "deepseek", "minimax", "tongyi", "zhipu", "yuanbao", "wenxin", "baichuan", "tiangong"];
   const intlPlatforms = ["chatgpt", "gemini", "claude", "mistral", "grok"];
 
   const enabledCount = platformList?.filter((p) => p.isEnabled).length || 0;
