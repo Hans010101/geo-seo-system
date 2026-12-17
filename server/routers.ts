@@ -10,7 +10,7 @@ import * as db from "./db";
 import { getCloudflareEnv } from "./_core/cloudflare-env";
 import { invokeLLM, type Message } from "./_core/llm";
 import { nanoid } from "nanoid";
-import { PLATFORMS, PLATFORM_OPENROUTER_MODELS, PLATFORM_BAILIAN_MODELS, PLATFORM_BAI_MODELS, BAI_SUPPORTED_PLATFORMS, BAI_BASE_URL, OPENROUTER_BASE_URL, PLATFORM_RECOMMENDED_PROVIDER, PLATFORM_LABELS, type Platform, type LLMProvider } from "@shared/geo-types";
+import { PLATFORMS, PLATFORM_OPENROUTER_MODELS, PLATFORM_BAILIAN_MODELS, PLATFORM_BAI_MODELS, BAI_SUPPORTED_PLATFORMS, BAI_BASE_URL, OPENROUTER_BASE_URL, PLATFORM_RECOMMENDED_PROVIDER, PLATFORM_LABELS, isRetiredPlatform, retiredPlatformMessage, type Platform, type LLMProvider } from "@shared/geo-types";
 import { calcCostUsd, detectProviderFromBaseUrl } from "@shared/llm-pricing";
 import { ENV } from "./_core/env";
 import { dispatchNotification } from "./_core/notification";
@@ -215,7 +215,7 @@ async function resolveApiConfig(platform: string, providerOverride?: "openrouter
   model: string;
   source: "platform" | "global" | "env" | "none";
 }> {
-  if (platform === "wenxin") throw new Error("文心一言已停用，不再采集");
+  if (isRetiredPlatform(platform)) throw new Error(retiredPlatformMessage(platform));
   if (providerOverride === "openrouter") {
     const openRouter = await getOpenRouterOnlyKey();
     return openRouter
@@ -1144,7 +1144,7 @@ const collectionsRouter = router({
     .input(
       z.object({
         questionId: z.string(),
-        platform: z.string().refine(p => p !== "wenxin", "文心一言已停用，不再采集"),
+        platform: z.string().refine(p => !isRetiredPlatform(p), { error: issue => retiredPlatformMessage(String(issue.input)) }),
       })
     )
     .mutation(async ({ input }) => {
@@ -1206,7 +1206,7 @@ const collectionsRouter = router({
 
   // Single platform → all active questions
   triggerAllQuestions: adminProcedure
-    .input(z.object({ platform: z.string().refine(p => p !== "wenxin", "文心一言已停用，不再采集") }))
+    .input(z.object({ platform: z.string().refine(p => !isRetiredPlatform(p), { error: issue => retiredPlatformMessage(String(issue.input)) }) }))
     .mutation(async ({ input }) => {
       const questionsList = await db.listQuestions({ status: "active" });
       if (questionsList.length === 0) {
@@ -1414,8 +1414,9 @@ const collectionsRouter = router({
     .mutation(async ({ input }) => {
       if (input.ids.length === 0) return { success: true, retried: 0, batchId: "" };
       const collections = await db.getCollectionsByIds(input.ids);
-      if (collections.some(col => col.platform === "wenxin")) {
-        throw new Error("文心一言已停用，请取消选择其历史记录后重试");
+      const retired = collections.find(col => isRetiredPlatform(col.platform));
+      if (retired) {
+        throw new Error(retiredPlatformMessage(retired.platform, "请取消选择其历史记录后重试"));
       }
       const batchId = `retry-${nanoid(8)}`;
 
@@ -1800,7 +1801,7 @@ const platformConfigsRouter = router({
   upsert: adminProcedure
     .input(
       z.object({
-        platform: z.string().min(1).refine(p => p !== "wenxin", "文心一言已停用，不可重新启用"),
+        platform: z.string().min(1).refine(p => !isRetiredPlatform(p), { error: issue => retiredPlatformMessage(String(issue.input), "不可重新启用") }),
         displayName: z.string().min(1),
         isEnabled: z.boolean().optional(),
         apiKeyEncrypted: z.string().optional().nullable(),

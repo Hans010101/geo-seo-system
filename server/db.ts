@@ -798,7 +798,7 @@ export async function listPlatformConfigs() {
   const db = await getDb();
   if (!db) return [];
   return db.select().from(platformConfigs)
-    .where(sql`${platformConfigs.platform} <> 'wenxin'`)
+    .where(sql`${platformConfigs.platform} NOT IN ('wenxin', 'copilot')`)
     .orderBy(asc(platformConfigs.platform));
 }
 

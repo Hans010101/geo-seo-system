@@ -1,9 +1,8 @@
-// Platform types - 12 monitored AI platforms
+// Platform types - 11 monitored AI platforms
 export const PLATFORMS = [
   "chatgpt",
   "gemini",
   "claude",
-  "copilot",
   "doubao",
   "kimi",
   "deepseek",
@@ -15,8 +14,18 @@ export const PLATFORMS = [
 ] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
-// Retain Wenxin's display metadata for historical collection records.
-export const PLATFORM_LABELS: Record<Platform | "wenxin", string> = {
+// Retired platforms: no longer collected or shown as cards, but their historical collection records keep
+// their display metadata. Wenxin retired 2026-08-22; Copilot 2026-12-17 (it ran the same model as ChatGPT).
+export const RETIRED_PLATFORMS = ["wenxin", "copilot"] as const;
+export type RetiredPlatform = (typeof RETIRED_PLATFORMS)[number];
+export function isRetiredPlatform(platform: string): platform is RetiredPlatform {
+  return (RETIRED_PLATFORMS as readonly string[]).includes(platform);
+}
+export function retiredPlatformMessage(platform: string, action = "不再采集"): string {
+  return `${PLATFORM_LABELS[platform as RetiredPlatform] ?? platform}已停用，${action}`;
+}
+
+export const PLATFORM_LABELS: Record<Platform | RetiredPlatform, string> = {
   chatgpt: "ChatGPT",
   gemini: "Gemini",
   wenxin: "文心一言",
@@ -32,7 +41,7 @@ export const PLATFORM_LABELS: Record<Platform | "wenxin", string> = {
   yuanbao: "元宝",
 };
 
-export const PLATFORM_COLORS: Record<Platform | "wenxin", string> = {
+export const PLATFORM_COLORS: Record<Platform | RetiredPlatform, string> = {
   chatgpt: "#10a37f",
   gemini: "#8e44ad",
   wenxin: "#2080f0",
@@ -56,8 +65,6 @@ export const PLATFORM_OPENROUTER_MODELS: Record<Platform, string> = {
   gemini: "google/gemini-3.5-flash",
   // Sonnet is Claude's default Free/Pro tier; Opus is intentionally excluded.
   claude: "anthropic/claude-sonnet-5",
-  // Microsoft Copilot uses an undisclosed dynamic router. Luna is the closest broad-consumer proxy.
-  copilot: "openai/gpt-5.6-luna",
   // 2026-11-12: seed-2-1-turbo spends the whole output on reasoning (empty answers) and ignores
   // reasoning effort; seed-2.0-lite supports reasoning_effort.
   doubao: "bytedance-seed/seed-2.0-lite",
