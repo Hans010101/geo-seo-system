@@ -126,7 +126,7 @@ export async function listPercentDailyStats(days: number): Promise<PercentDailyS
 // ---------------------------------------------------------------- 智推时代 · 供应商服务效果
 // Self-test platform key for each 智推 platform (same model family), for the 一致性 comparison.
 export const GENOPTIMA_TO_SELF: Record<string, string> = {
-  deepseek: "deepseek", doubao: "doubao", kimi: "kimi", qianwen: "tongyi", wenxin: "wenxin", yuanbao: "hunyuan",
+  deepseek: "deepseek", doubao: "doubao", kimi: "kimi", qianwen: "tongyi", wenxin: "wenxin", yuanbao: "yuanbao",
 };
 
 export type SupplierDay = {

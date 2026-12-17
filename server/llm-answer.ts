@@ -32,4 +32,6 @@ export function shouldLimitReasoning(finishReason: string | null | undefined, co
 // seed-2.0-lite, which supports reasoning_effort, with low effort and room for the answer.
 export const REASONING_SETTINGS: Readonly<Record<string, { maxTokens: number; effort: "minimal" | "low" | "medium" }>> = {
   doubao: { maxTokens: 6_000, effort: "low" },
+  // 2026-12-17: Yuanbao (tencent/hy4) reasons by default; low effort matches the app's default fast answers.
+  yuanbao: { maxTokens: 6_000, effort: "low" },
 };

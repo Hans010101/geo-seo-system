@@ -1,4 +1,4 @@
-// Platform types - 11 monitored AI platforms
+// Platform types - 12 monitored AI platforms
 export const PLATFORMS = [
   "chatgpt",
   "gemini",
@@ -11,6 +11,7 @@ export const PLATFORMS = [
   "tongyi",
   "zhipu",
   "grok",
+  "yuanbao",
 ] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
@@ -28,6 +29,7 @@ export const PLATFORM_LABELS: Record<Platform | "wenxin", string> = {
   tongyi: "通义千问",
   zhipu: "智谱清言",
   grok: "Grok",
+  yuanbao: "元宝",
 };
 
 export const PLATFORM_COLORS: Record<Platform | "wenxin", string> = {
@@ -43,6 +45,7 @@ export const PLATFORM_COLORS: Record<Platform | "wenxin", string> = {
   tongyi: "#7c3aed",
   zhipu: "#059669",
   grok: "#000000",
+  yuanbao: "#1aad5f",
 };
 
 // OpenRouter model mapping for each platform
@@ -65,6 +68,8 @@ export const PLATFORM_OPENROUTER_MODELS: Record<Platform, string> = {
   tongyi: "qwen/qwen3.7-plus",
   zhipu: "z-ai/glm-5.2",
   grok: "x-ai/grok-4.6",
+  // Tencent Yuanbao (腾讯元宝) answers with Hunyuan by default; HY4 is the current Hunyuan flagship on OpenRouter.
+  yuanbao: "tencent/hy4",
 };
 
 // Platforms that are better served by Bailian (百炼) than OpenRouter

@@ -17,6 +17,7 @@ export const OPENROUTER_PRICING: Record<string, Pricing> = {
   "qwen/qwen3.7-plus":                   { input: 0.00000032,   output: 0.00000128 },
   "z-ai/glm-5.2":                        { input: 0.000000966,  output: 0.000003036 },
   "x-ai/grok-4.6":                       { input: 0.000002,     output: 0.000006 },
+  "tencent/hy4":                         { input: 0.000000417,  output: 0.0000012505 },
 };
 
 // Compute USD cost for a single LLM invocation. Returns null when model is unknown or tokens are missing.

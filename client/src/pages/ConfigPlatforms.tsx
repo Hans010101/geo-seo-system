@@ -120,7 +120,7 @@ export default function ConfigPlatforms() {
   }, [platformList]);
 
   // Platforms to show per tab
-  const cnPlatforms = ["doubao", "kimi", "deepseek", "minimax", "tongyi", "zhipu", "baichuan", "tiangong"];
+  const cnPlatforms = ["doubao", "kimi", "deepseek", "minimax", "tongyi", "zhipu", "yuanbao", "baichuan", "tiangong"];
   const intlPlatforms = ["chatgpt", "gemini", "claude", "copilot", "mistral", "grok"];
 
   const enabledCount = platformList?.filter((p) => p.isEnabled).length || 0;
@@ -1210,7 +1210,7 @@ function KeyCard({ keyObj, canEdit, onEdit, onDelete }: { keyObj: any; canEdit: 
           {provider === "openrouter" && (
             <div className="flex gap-2 text-[10px] text-muted-foreground">
               <span className="w-16 shrink-0">说明</span>
-              <span>BAI 不覆盖的 5 个平台（通义/文心/豆包/Copilot/Grok）始终走此 Key</span>
+              <span>BAI 不覆盖的平台（通义/豆包/元宝/Copilot/Grok）始终走此 Key</span>
             </div>
           )}
         </div>

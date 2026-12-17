@@ -6,7 +6,9 @@ describe("GEO platforms", () => {
     for (const platform of ["hunyuan", "perplexity", "llama", "wenxin"]) {
       expect(PLATFORMS).not.toContain(platform);
     }
-    expect(PLATFORMS).toHaveLength(11);
+    expect(PLATFORMS).toHaveLength(12);
+    expect(PLATFORMS).toContain("yuanbao");
+    expect(PLATFORM_OPENROUTER_MODELS.yuanbao).toBe("tencent/hy4");
     expect(PLATFORM_OPENROUTER_MODELS).not.toHaveProperty("wenxin");
     expect(PLATFORM_BAILIAN_MODELS).not.toHaveProperty("wenxin");
     expect(PLATFORM_LABELS.wenxin).toBe("文心一言");
