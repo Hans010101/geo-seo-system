@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ run: vi.fn() }));
 vi.mock("../server/monitor/pipeline", () => ({ runMonitorCycle: mocks.run }));
 vi.mock("../server/db", () => ({ withHyperdriveDatabase: (_db: unknown, fn: () => unknown) => fn() }));
-import worker, { authorized, parsePost, DAILY_CAP, dailyCap, capKey, mergeLocalHealth, parseReport, parseExternalGeo, parseExternalStats } from "./agent-reach-ingest";
+import worker, { authorized, parsePost, DAILY_CAP, MAX_ATTEMPTS, STALE_CLAIM_MS, dailyCap, capKey, mergeLocalHealth, parseReport, parseExternalGeo, parseExternalStats } from "./agent-reach-ingest";
 
 const token = "a".repeat(64);
 const validPost = () => ({
@@ -13,7 +13,7 @@ const validPost = () => ({
 });
 
 function environment() {
-  const receipts = new Map<string, { status: string; result?: string }>();
+  const receipts = new Map<string, { status: string; result?: string | null; createdAt?: number }>();
   const binding = {
     prepare(sql: string) {
       let args: unknown[];
@@ -22,9 +22,13 @@ function environment() {
         async run() {
           if (sql.startsWith("INSERT")) {
             if (receipts.has(String(args[0])) || receipts.size >= DAILY_CAP) return { meta: { changes: 0 } };
-            receipts.set(String(args[0]), { status: "processing" });
+            receipts.set(String(args[0]), { status: "processing", createdAt: Number(args[3]) });
+          } else if (sql.includes("AND status = ? AND createdAt = ?")) {
+            const row = receipts.get(String(args[3]));
+            if (row?.status !== args[4] || row?.createdAt !== args[5]) return { meta: { changes: 0 } };
+            receipts.set(String(args[3]), { status: String(args[0]), result: String(args[1]), createdAt: Number(args[2]) });
           } else if (sql.includes("result = ?")) {
-            receipts.set(String(args[2]), { status: String(args[0]), result: String(args[1]) });
+            receipts.set(String(args[2]), { ...receipts.get(String(args[2])), status: String(args[0]), result: String(args[1]) });
           }
           return { meta: { changes: 1 } };
         },
@@ -73,6 +77,45 @@ describe("Agent-Reach pilot boundary", () => {
     expect(await second.json()).toMatchObject({ replay: true, status: "inserted" });
     expect(mocks.run).toHaveBeenCalledTimes(1);
     expect(mocks.run.mock.calls[0][0]).toMatchObject({ importPosts: [{ sourcePlatform: "reddit" }], maxArticles: 1 });
+  });
+  it("takes over a claim whose request died, but not one still running", async () => {
+    const { env, receipts } = environment();
+    await worker.fetch(request(validPost()), env);
+    const [hash] = [...receipts.keys()];
+    receipts.set(hash, { status: "processing", result: null, createdAt: Date.now() - STALE_CLAIM_MS + 60_000 });
+    expect(await (await worker.fetch(request(validPost()), env)).json()).toMatchObject({ replay: true, status: "processing" });
+    expect(mocks.run).toHaveBeenCalledTimes(1);
+    receipts.set(hash, { status: "processing", result: null, createdAt: Date.now() - STALE_CLAIM_MS - 1 });
+    expect(await (await worker.fetch(request(validPost()), env)).json()).toMatchObject({ status: "inserted" });
+    expect(mocks.run).toHaveBeenCalledTimes(2);
+  });
+  it("lets a post that was not stored be sent again, up to the attempt limit", async () => {
+    const { env, receipts } = environment();
+    mocks.run.mockRejectedValueOnce(new Error("D1_ERROR"));
+    mocks.run.mockResolvedValue({ inserted: 0, failed: 1, analysisFailed: 1 });
+    for (let i = 1; i <= MAX_ATTEMPTS; i++) {
+      expect((await worker.fetch(request(validPost()), env)).status).toBe(500);
+      expect([...receipts.values()][0].status).toBe(i < MAX_ATTEMPTS ? "retry" : "failed");
+    }
+    const after = await worker.fetch(request(validPost()), env);
+    expect(after.status).toBe(200);
+    expect(await after.json()).toMatchObject({ replay: true, status: "failed" });
+    expect(mocks.run).toHaveBeenCalledTimes(MAX_ATTEMPTS);
+  });
+  it("gives up on a claim that keeps dying", async () => {
+    const { env, receipts } = environment();
+    await worker.fetch(request(validPost()), env);
+    const [hash] = [...receipts.keys()];
+    receipts.set(hash, { status: "processing", result: JSON.stringify({ attempts: MAX_ATTEMPTS }), createdAt: 1 });
+    expect(await (await worker.fetch(request(validPost()), env)).json()).toMatchObject({ status: "failed" });
+    expect(receipts.get(hash)?.status).toBe("failed");
+    expect(mocks.run).toHaveBeenCalledTimes(1);
+  });
+  it("keeps a stored post whose analysis failed as failed, without another try", async () => {
+    const { env } = environment();
+    mocks.run.mockResolvedValue({ inserted: 1, failed: 0, analysisFailed: 1 });
+    for (let i = 0; i < 2; i++) expect(await (await worker.fetch(request(validPost()), env)).json()).toMatchObject({ status: "failed" });
+    expect(mocks.run).toHaveBeenCalledTimes(1);
   });
   it("enforces a hard daily cap", async () => {
     const { env, receipts } = environment();

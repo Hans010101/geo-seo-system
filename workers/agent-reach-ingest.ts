@@ -11,6 +11,7 @@ import { storeMarketRows, type D1Like } from "../server/market";
 import { parseIndustryBatch } from "../server/industry-calc";
 import { parseIndustryMetrics, parseIndustrySnapshot } from "../server/industry-metrics";
 import { storeIndustryItems, type D1Like as IndustryD1 } from "../server/industry";
+import { withD1Retry } from "./d1-retry";
 
 type IngestEnv = Omit<AgentReachEnv, "AI"> & {
   INGEST_TOKEN: string; AI: WorkersAiBinding;
@@ -22,6 +23,10 @@ const MAX_BODY_BYTES = 48_000;
 /** External-GEO batches carry full AI answers (≈1.5 KB each, up to 100 per request). */
 const MAX_BATCH_BYTES = 1_000_000;
 export const DAILY_CAP = 20;
+/** A claim still "processing" after this long belongs to a request that died; it may be claimed again. */
+export const STALE_CLAIM_MS = 10 * 60_000;
+/** Tries per post (first one included), so a post that always fails can't spend AI tokens forever. */
+export const MAX_ATTEMPTS = 3;
 /** Per-platform daily caps; the Mac browser collector feeds these platforms at higher volume. */
 export const PLATFORM_DAILY_CAPS: Record<string, number> = { weibo: 300, tieba: 40, bilibili: 80, xiaohongshu: 80, percent: 800 };
 const CHANNELS = new Set(["web", "reddit", "youtube", "xiaohongshu", "weibo", "tieba", "bilibili", "percent"]);
@@ -219,8 +224,15 @@ async function readJson(request: Request, maxBytes = MAX_BODY_BYTES): Promise<un
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
+type Receipt = { status: string; result: string | null; createdAt: number };
+
+function receiptAttempts(result: string | null): number {
+  try { return Number(JSON.parse(result ?? "{}")?.attempts) || 1; } catch { return 1; }
+}
+
 export default {
-  async fetch(request: Request, env: IngestEnv): Promise<Response> {
+  async fetch(request: Request, bindings: IngestEnv): Promise<Response> {
+    const env: IngestEnv = { ...bindings, HYPERDRIVE: withD1Retry(bindings.HYPERDRIVE) };
     const path = new URL(request.url).pathname;
     if (path === "/health" && request.method === "GET") return Response.json({ service: "agent-reach-pilot", expires: env.PILOT_END });
     if (!authorized(request.headers.get("authorization"), env.INGEST_TOKEN)) return Response.json({ error: "Unauthorized" }, { status: 401 });
@@ -317,9 +329,21 @@ export default {
     const claim = await env.HYPERDRIVE.prepare(`INSERT OR IGNORE INTO agentReachReceipts (urlHash, day, platform, status, createdAt)
       SELECT ?, ?, ?, 'processing', ? WHERE (SELECT COUNT(*) FROM agentReachReceipts WHERE day = ? AND platform = ?) < ?`)
       .bind(hash, day, capKey(post), Date.now(), day, capKey(post), dailyCap(capKey(post))).run();
+    let attempt = 1;
     if (!claim.meta.changes) {
-      const existing = await env.HYPERDRIVE.prepare("SELECT status, result FROM agentReachReceipts WHERE urlHash = ?").bind(hash).first();
-      return existing ? Response.json({ replay: true, ...existing }) : Response.json({ error: "Daily pilot cap reached" }, { status: 429 });
+      const existing = await env.HYPERDRIVE.prepare("SELECT status, result, createdAt FROM agentReachReceipts WHERE urlHash = ?")
+        .bind(hash).first<Receipt>();
+      if (!existing) return Response.json({ error: "Daily pilot cap reached" }, { status: 429 });
+      const stale = existing.status === "processing" && Date.now() - existing.createdAt > STALE_CLAIM_MS;
+      if (existing.status !== "retry" && !stale) return Response.json({ replay: true, status: existing.status, result: existing.result });
+      attempt = receiptAttempts(existing.result) + 1;
+      const exhausted = attempt > MAX_ATTEMPTS;
+      // Compare-and-swap on the old row: only one of two concurrent requests takes over the claim.
+      const takeover = await env.HYPERDRIVE.prepare(
+        "UPDATE agentReachReceipts SET status = ?, result = ?, createdAt = ? WHERE urlHash = ? AND status = ? AND createdAt = ?")
+        .bind(exhausted ? "failed" : "processing", JSON.stringify({ attempts: Math.min(attempt, MAX_ATTEMPTS) }), Date.now(),
+          hash, existing.status, existing.createdAt).run();
+      if (exhausted || !takeover.meta.changes) return Response.json({ replay: true, status: exhausted ? "failed" : "processing" });
     }
     try {
       const result = await withCloudflareEnv(env, () => withHyperdriveDatabase(env.HYPERDRIVE, () =>
@@ -329,14 +353,18 @@ export default {
           // Weibo/Tieba and 百分点's bulk sensitive feed are noisy: medium alerts stay in the alert center.
           ...(PUSH_HIGH_ONLY.has(post.sourcePlatform) || post.sourceName === "percent" ? { alertPushMinSeverity: "high" as const } : {}),
         })));
-      const status = result.failed || result.analysisFailed ? "failed" : result.inserted ? "inserted" : "filtered_or_duplicate";
+      if (result.failed) throw new Error("Pipeline item failed before it was stored");
+      const status = result.analysisFailed ? "failed" : result.inserted ? "inserted" : "filtered_or_duplicate";
       await env.HYPERDRIVE.prepare("UPDATE agentReachReceipts SET status = ?, result = ? WHERE urlHash = ?")
         .bind(status, JSON.stringify(result), hash).run();
       return Response.json({ status, result });
     } catch (e) {
       console.error("Agent-Reach ingestion failed", String((e as Error).message).slice(0, 200));
-      await env.HYPERDRIVE.prepare("UPDATE agentReachReceipts SET status = 'failed' WHERE urlHash = ?").bind(hash).run();
-      return Response.json({ status: "failed", error: "Processing failed; inspect receipt before retrying" }, { status: 500 });
+      // Nothing was stored: release the claim so the collector's next run can send the post again.
+      const status = attempt < MAX_ATTEMPTS ? "retry" : "failed";
+      await env.HYPERDRIVE.prepare("UPDATE agentReachReceipts SET status = ?, result = ? WHERE urlHash = ?")
+        .bind(status, JSON.stringify({ attempts: attempt }), hash).run();
+      return Response.json({ status, error: "Processing failed" }, { status: 500 });
     }
   },
 } satisfies ExportedHandler<IngestEnv>;

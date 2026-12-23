@@ -933,8 +933,13 @@ def deliver(cfg, db, platform, posts, stats):
             return
         if status >= 500:
             stats["errors"].append(f"ingest HTTP {status}")
+            stats["unsent"] = stats.get("unsent", 0) + 1
             continue
         outcome = body.get("status") or ("rejected" if status == 400 else str(status))
+        if outcome == "processing":
+            # Another request holds (or died holding) the claim: not stored yet, so ask again next run.
+            stats["unsent"] = stats.get("unsent", 0) + 1
+            continue
         if status == 400 and len(stats.setdefault("rejects", [])) < 5:
             stats["rejects"].append(f"{post['url'][-24:]}：{body.get('error', '')}")  # data issue, not an outage
         db.execute("INSERT OR REPLACE INTO sent VALUES (?, ?, ?, ?, ?)", (key, platform, post["url"], outcome, now_ms()))
@@ -1013,7 +1018,7 @@ def run(args):
                     deliver(cfg, db, platform, fresh, stats)
                 time.sleep(random.uniform(3, 7))
             report[platform] = {"discovered": stats["found"], **({"error": stats["errors"][0]} if stats["errors"] else {})}
-            if platform in since and stats["found"] > 0 and not stats.get("offline") and not args.dry_run:
+            if platform in since and stats["found"] > 0 and not stats.get("offline") and not stats.get("unsent") and not args.dry_run:
                 state[f"{platform}SuccessAt"] = started
             log("platform", platform=platform, **stats)
         for name, collect in (
@@ -1031,8 +1036,8 @@ def run(args):
             # GenOptima answers arrive in a couple of daily batches; count only answers newer than before.
             discovered = stats.get("new", stats["found"]) if name == "genoptima" else stats["found"]
             report[name] = {"discovered": discovered, **({"error": stats["errors"][0]} if stats["errors"] else {})}
-            # A capped run left posts unsent: keep the old start so the next run picks them up.
-            if name == "percent" and not stats["errors"] and not stats.get("capped") and not args.dry_run:
+            # Posts left unsent (cap, server error, claim in progress): keep the old start so the next run picks them up.
+            if name == "percent" and not stats["errors"] and not stats.get("capped") and not stats.get("unsent") and not args.dry_run:
                 state["percentSuccessAt"] = started
             log("platform", platform=name, **stats)
         context.close()

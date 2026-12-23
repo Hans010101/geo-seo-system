@@ -148,6 +148,25 @@ def test_metrics_from_sources():
     assert c.bili_posts([video])[0]["metrics"] == {"authorName": "福睿达-Fred", "viewCount": 718971, "likeCount": 9236, "commentCount": 919}
     assert c.metrics_of(authorName="", likeCount=None) is None
 
+def test_deliver_keeps_unfinished_posts():
+    import sqlite3
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE sent (urlHash TEXT PRIMARY KEY, platform TEXT, url TEXT, status TEXT, at INTEGER)")
+    posts = [{"url": f"https://example.com/{n}", "title": "t", "text": "x", "publishedAt": 1} for n in range(3)]
+    replies = [(200, {"status": "inserted"}), (200, {"replay": True, "status": "processing"}), (500, {"status": "retry"}),
+               (200, {"status": "inserted"}), (200, {"status": "filtered_or_duplicate"})]
+    original, c.post_json = c.post_json, lambda *_: replies.pop(0)
+    try:
+        first = {"sent": 0, "outcomes": {}, "errors": []}
+        c.deliver({}, db, "percent", posts, first)
+        assert (first["sent"], first["unsent"], first["errors"]) == (1, 2, ["ingest HTTP 500"])
+        second = {"sent": 0, "outcomes": {}, "errors": []}
+        c.deliver({}, db, "percent", posts, second)  # only the two unfinished posts go out again
+        assert second["sent"] == 2 and "unsent" not in second and not replies
+    finally:
+        c.post_json = original
+
+
 def test_industry_feed_parsing():
     import industry
     xml = """<rss><channel><item><title><![CDATA[ Tether 冻结 2100 万枚 USDT ]]></title>
