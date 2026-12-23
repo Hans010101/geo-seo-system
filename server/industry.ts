@@ -24,7 +24,7 @@ const RETENTION_DAYS = 120;
 // 20 per call: a Chinese answer for 40 items ran into the 9000-token cap and the cut-off batch was lost.
 const BATCH = 20;
 export const INDUSTRY_FETCH_KEY = "industry_last_fetch";
-const TRIAGE_STATUS_KEY = "industry_last_triage";
+export const INDUSTRY_TRIAGE_KEY = "industry_last_triage";
 const MODEL_KEY = "industry_model";
 // One triage call (a batch of up to 40 items). 通义 / Grok take ~105–110s per batch, so 120s was too tight.
 export const TRIAGE_TIMEOUT_MS = 180_000;
@@ -260,7 +260,7 @@ async function triageLocked(client: D1Like, now: number, maxBatches: number) {
   let alertsSent = 0;
   if (settings.alertsEnabled && alerts.length) alertsSent = await sendIndustryAlerts(client, alerts);
   const summary = { at: now, busy: false, pending: pending.length, dups, kept, skipped, failed, tokens, alertsSent, model: settings.model, ...(lastError ? { lastError } : {}) };
-  await setSysConfig(TRIAGE_STATUS_KEY, JSON.stringify(summary));
+  await setSysConfig(INDUSTRY_TRIAGE_KEY, JSON.stringify(summary));
   return summary;
 }
 
@@ -340,6 +340,15 @@ export async function listIndustry(filter: IndustryFilter, now = Date.now()) {
   };
 }
 
+/** Triaged items published since a time, newest first (read API). */
+export async function recentIndustry(since: number, minImportance: number, limit: number) {
+  const client = await d1();
+  const rows = await client.prepare(`SELECT ${ROW_COLUMNS} FROM industryNews
+    WHERE status = 'done' AND publishedAt >= ? AND importance >= ? ORDER BY publishedAt DESC LIMIT ?`)
+    .bind(since, minImportance, limit).all<IndustryItem>();
+  return rows.results.map(toItem);
+}
+
 /** Top items for a window (早晚报 section, weekly digest). */
 export async function topIndustry(from: number, to: number, limit = 300) {
   const client = await d1();
@@ -354,7 +363,7 @@ export async function getIndustryStatus(now = Date.now()) {
   const parse = (s: string | null) => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
   const [fetch, triage, settings, pending, day, latest] = await Promise.all([
     getSysConfig(INDUSTRY_FETCH_KEY).then(parse),
-    getSysConfig(TRIAGE_STATUS_KEY).then(parse),
+    getSysConfig(INDUSTRY_TRIAGE_KEY).then(parse),
     getIndustrySettings(),
     client.prepare("SELECT COUNT(*) AS n FROM industryNews WHERE status = 'new' AND attempts < 3").first<{ n: number }>(),
     client.prepare(`SELECT COUNT(*) AS raw, SUM(status = 'done') AS kept, SUM(status = 'dup') AS dups

@@ -79,6 +79,8 @@ export interface Env {
   HYPERDRIVE?: HyperdriveBinding;
   /** 专项处置同步口令（Muse 推送用，Pages Secret）。 */
   SPECIAL_SYNC_TOKEN?: string;
+  /** 行业动态 / 宏观只读口令（Muse 简报读取用，Pages Secret）。 */
+  MUSE_READ_TOKEN?: string;
   CHINESE_SOCIAL_BROWSER?: Fetcher;
 }
 
@@ -255,6 +257,24 @@ app.delete("/api/sync/topics/:slug/entries/:seq", c => specialSync(c, async m =>
   if (!Number.isInteger(seq) || seq <= 0) throw new m.SyncValidationError([{ index: null, field: "seq", message: "序号须为正整数" }]);
   return m.deleteEntry(slug, seq);
 }));
+
+// ─── 行业动态 / 宏观只读接口（Muse 简报 ← TRONGEO，Bearer 口令；只查询） ───
+async function museRead(c: any, work: (m: typeof import("../server/muse-read")) => Promise<Record<string, unknown>>) {
+  c.header("cache-control", "no-store");
+  const { syncAuthorized } = await import("../server/special-topics");
+  if (!c.env.MUSE_READ_TOKEN) return c.json({ ok: false, error: "read api not configured" }, 503);
+  if (!syncAuthorized(c.req.header("authorization"), c.env.MUSE_READ_TOKEN)) return c.json({ ok: false, error: "unauthorized" }, 401);
+  try {
+    const result = await work(await import("../server/muse-read"));
+    return c.json({ ok: true, server_time: Date.now(), ...result });
+  } catch (e: any) {
+    if (e?.name === "ZodError") return c.json({ ok: false, error: "invalid query", details: e.issues.map((i: any) => `${i.path.join(".")}: ${i.message}`) }, 400);
+    console.log(JSON.stringify({ event: "muse_read.failed", error: String(e?.message || e).slice(0, 300) }));
+    return c.json({ ok: false, error: "read failed" }, 500);
+  }
+}
+app.get("/api/read/industry", c => museRead(c, m => m.readIndustry(m.industryQuery.parse(c.req.query()))));
+app.get("/api/read/macro", c => museRead(c, m => m.readMacro()));
 
 // ─── Model trials (streamed) ───
 // 早晚报样稿 / 分拣试跑 call a model for 30–150s; stream like execute-round so the request is not cut at ~120s.
