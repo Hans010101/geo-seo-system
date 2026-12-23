@@ -50,12 +50,15 @@ const sharedPlatformListSql = () =>
 // platformList) for ordinary sites. Shared platforms (x.com, binance.com, bilibili…) are excluded:
 // an AI citing one tweet says nothing about the others, so they are matched per post URL by
 // getSharedPlatformReach() instead.
-export function citationReachSql(): string {
+// `onlyDomainsSql` (a subquery of normalized domains) limits the work to the domains the caller joins
+// on: they are looked up in citations_domain_key_idx instead of aggregating every cited domain.
+export function citationReachSql(onlyDomainsSql?: string): string {
   return `(
     SELECT ${normSql("ci.domain")} AS domain, COUNT(*) AS aiCitations,
            COUNT(DISTINCT co.platform) AS aiPlatforms, GROUP_CONCAT(DISTINCT co.platform) AS platformList
     FROM citations ci JOIN collections co ON ci.collectionId = co.id
     WHERE ${citationWindowSql("co")} AND ${normSql("ci.domain")} NOT IN (${sharedPlatformListSql()})
+      ${onlyDomainsSql ? `AND ${normSql("ci.domain")} IN (${onlyDomainsSql})` : ""}
     GROUP BY ${normSql("ci.domain")}
   )`;
 }
@@ -182,20 +185,13 @@ function classify(r: {
   return { category: "low", riskLevel: "low", riskScore };
 }
 
-// Per-source penetration matrix: every monitored source (domain), enriched with how far it has
-// penetrated the AI-citation layer. Ordered most-penetrated/most-negative first.
-export async function getSourcePenetration(opts?: { days?: number }): Promise<SourcePenetration[]> {
-  const days = opts?.days;
+export function sourcePenetrationSql(days?: number): string {
   const windowClause =
     days && Number.isInteger(days) && days > 0
       ? `AND publishedAt >= (unixepoch('now', '-${days} days') * 1000)`
       : "";
-  const query = sql.raw(`
-    SELECT m.domain AS domain, m.articles AS articles, m.negatives AS negatives,
-           m.highThreat AS highThreat, m.avgSentiment AS avgSentiment, m.latestAt AS latestAt,
-           COALESCE(c.aiCitations, 0) AS aiCitations, COALESCE(c.aiPlatforms, 0) AS aiPlatforms,
-           c.platformList AS platformList, sr.stance AS stance, sr.authorityLevel AS authorityLevel
-    FROM (
+  return `
+    WITH m AS MATERIALIZED (
       SELECT ${normSql("domain")} AS domain,
              COUNT(*) AS articles,
              SUM(CASE WHEN sentimentScore <= 2 AND relevance IN ('high','medium') THEN 1 ELSE 0 END) AS negatives,
@@ -205,11 +201,22 @@ export async function getSourcePenetration(opts?: { days?: number }): Promise<So
       FROM monitor_articles
       WHERE domain IS NOT NULL AND domain <> '' ${windowClause}
       GROUP BY ${normSql("domain")}
-    ) m
-    LEFT JOIN ${citationReachSql()} c ON m.domain = c.domain
+    )
+    SELECT m.domain AS domain, m.articles AS articles, m.negatives AS negatives,
+           m.highThreat AS highThreat, m.avgSentiment AS avgSentiment, m.latestAt AS latestAt,
+           COALESCE(c.aiCitations, 0) AS aiCitations, COALESCE(c.aiPlatforms, 0) AS aiPlatforms,
+           c.platformList AS platformList, sr.stance AS stance, sr.authorityLevel AS authorityLevel
+    FROM m
+    LEFT JOIN ${citationReachSql("SELECT domain FROM m")} c ON m.domain = c.domain
     LEFT JOIN monitor_source_rules sr ON sr.domain = m.domain
     ORDER BY aiPlatforms DESC, negatives DESC, highThreat DESC, articles DESC
-  `);
+  `;
+}
+
+// Per-source penetration matrix: every monitored source (domain), enriched with how far it has
+// penetrated the AI-citation layer. Ordered most-penetrated/most-negative first.
+export async function getSourcePenetration(opts?: { days?: number }): Promise<SourcePenetration[]> {
+  const query = sql.raw(sourcePenetrationSql(opts?.days));
   const [rows, sharedReach] = await Promise.all([rawRows<any>(query), getSharedPlatformReach()]);
   const result = rows.map((r) => {
     const domain = String(r.domain);
@@ -357,16 +364,17 @@ export async function getCitationSourceActivity(opts?: { limit?: number }): Prom
   // Cited domains that also appear in the monitor, most-negative / most-penetrated first.
   const rows = await rawRows<any>(
     sql.raw(`
-    SELECT c.domain AS domain, c.aiCitations AS aiCitations, c.aiPlatforms AS aiPlatforms,
-           c.platformList AS platformList, sr.stance AS stance,
-           m.articles AS articles, m.negatives AS negatives
-    FROM ${citationReachSql()} c
-    JOIN (
+    WITH m AS MATERIALIZED (
       SELECT ${normSql("domain")} AS domain, COUNT(*) AS articles,
              SUM(CASE WHEN sentimentScore <= 2 AND relevance IN ('high','medium') THEN 1 ELSE 0 END) AS negatives
       FROM monitor_articles WHERE domain IS NOT NULL AND domain <> ''
       GROUP BY ${normSql("domain")}
-    ) m ON c.domain = m.domain
+    )
+    SELECT c.domain AS domain, c.aiCitations AS aiCitations, c.aiPlatforms AS aiPlatforms,
+           c.platformList AS platformList, sr.stance AS stance,
+           m.articles AS articles, m.negatives AS negatives
+    FROM ${citationReachSql("SELECT domain FROM m")} c
+    JOIN m ON c.domain = m.domain
     LEFT JOIN monitor_source_rules sr ON sr.domain = c.domain
     WHERE c.domain NOT IN (${sharedPlatformListSql()})
     ORDER BY (sr.stance = 'hostile') DESC, m.negatives DESC, c.aiPlatforms DESC
