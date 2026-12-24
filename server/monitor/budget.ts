@@ -6,7 +6,7 @@ import { log } from "./util";
 const KEYS = {
   firecrawlLimit: "monitor_firecrawl_monthly_limit",
   serperLimit: "monitor_serper_monthly_limit",
-  xLimit: "monitor_x_monthly_limit", // twitterapi.io: limit in TWEETS/month (the only paid source)
+  xLimit: "monitor_x_monthly_limit", // GetXAPI: limit in TWEETS/month (the only paid source)
   maxPerCycle: "monitor_max_articles_per_cycle",
   firecrawlUsed: "monitor_firecrawl_used_this_month",
   serperUsed: "monitor_serper_used_this_month",
@@ -16,8 +16,8 @@ const KEYS = {
 export const DEFAULTS = { firecrawlLimit: 800, serperLimit: 30000, xLimit: 60000, maxPerCycle: 80 };
 // Firecrawl scrape = 1 credit/page. Rough USD conversion for cost accounting (Hobby $16 / ~19k credits).
 export const FIRECRAWL_USD_PER_CREDIT = 0.00083;
-// twitterapi.io: $0.15 / 1000 tweets. Default cap 60000 tweets/month ≈ $9/mo.
-export const X_USD_PER_TWEET = 0.00015;
+// GetXAPI: $0.001 per call of ~20 tweets ≈ $0.05 / 1000 tweets. Default cap 60000 tweets/month ≈ $3/mo.
+export const X_USD_PER_TWEET = 0.00005;
 
 // Live in-memory snapshot for the current cycle (populated by beginCycle()).
 let live = {
@@ -93,7 +93,7 @@ export async function recordSerperUsage(): Promise<void> {
   live.serperUsed++;
 }
 
-// X (twitterapi.io) is pulled ONCE per cycle (single-threaded, cached) — no per-worker race, so a plain
+// X (GetXAPI) is pulled ONCE per cycle (single-threaded, cached) — no per-worker race, so a plain
 // check-then-add is safe. hasXBudget() gates the next cycle; addXUsage() records tweets actually fetched.
 export function hasXBudget(): boolean {
   return live.xUsed < live.xLimit;

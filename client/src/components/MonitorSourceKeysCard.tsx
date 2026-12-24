@@ -1,5 +1,5 @@
 // Serper + Firecrawl API-key cards for the sentiment monitor. Keys are stored as globalApiKeys rows
-// (name = 'Serper' | 'Firecrawl') — never in code/env. Rendered inside /config/platforms.
+// (name = 'Serper' | 'Firecrawl' | 'GetXAPI') — never in code/env. Rendered inside /config/platforms.
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { useRole } from "@/hooks/useRole";
@@ -26,11 +26,11 @@ const PROVIDERS = [
     hint: "自建抓取失败时对硬站点（Reuters/Bloomberg 等）兜底",
   },
   {
-    name: "TwitterAPI",
-    label: "twitterapi.io（X/推特）",
-    defaultBase: "https://api.twitterapi.io",
+    name: "GetXAPI",
+    label: "GetXAPI（X/推特）",
+    defaultBase: "https://api.getxapi.com",
     icon: AtSign,
-    hint: "监控 @justinsuntron 本人推文 + 关键词提及（唯一付费源，$0.15/千条，护栏在监控页）",
+    hint: "监控 @justinsuntron 本人推文 + 关键词提及（唯一付费源，约 $0.05/千条，护栏在监控页）",
   },
 ];
 
