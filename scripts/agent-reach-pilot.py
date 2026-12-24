@@ -95,6 +95,9 @@ def deliver(db, config, report):
             with urllib.request.urlopen(request, timeout=110, context=ssl.create_default_context(cafile=certifi.where())) as response:
                 result = json.load(response)
             status = result.get("status", "unknown")
+            if status == "processing":  # not stored yet: stays pending, so the next run asks again
+                report["delivery"][status] = report["delivery"].get(status, 0) + 1
+                continue
             db.execute("UPDATE outbox SET status=?, result=? WHERE url=?", (status, json.dumps(result), url))
             db.commit()
             report["delivery"][status] = report["delivery"].get(status, 0) + 1
