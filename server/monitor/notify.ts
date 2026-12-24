@@ -17,6 +17,7 @@ import {
   type SpreadInput,
 } from "./signals";
 import { WIDE_SIMILAR } from "./threat";
+import { findAlertEvent } from "./alert-event";
 
 const CFG = {
   briefingEnabled: "monitor_briefing_enabled",
@@ -253,6 +254,7 @@ export async function dispatchHighThreatAlert(a: {
     to: severity,
     reason: ["创建", amplified ? "已入AI引用" : "", ...spread].filter(Boolean).join("，"),
   };
+  const event = await findAlertEvent({ title: a.title, summary: a.summary });
   const alertId = await db.createAlert({
     alertType: "negative_article" as any,
     severity: severity as any,
@@ -261,9 +263,16 @@ export async function dispatchHighThreatAlert(a: {
     relatedPlatform: a.domain ? a.domain.slice(0, 32) : null,
     dedupKey,
     escalations: [created],
+    eventId: event?.id ?? null,
   } as any);
+  if (event) {
+    await db.raiseAlertEvent(event.id, severity, `同一事件出现更严重的内容：${a.title.slice(0, 40)}`);
+    log.info(`Alert ${alertId} merged into event ${event.id}`);
+  }
 
-  if (deliveryEnabled && meetsPushFloor(severity, options?.pushMinSeverity)) {
+  // More of the same event is not announced again, unless this post is serious in itself.
+  const announce = !event || severity !== "medium";
+  if (deliveryEnabled && announce && meetsPushFloor(severity, options?.pushMinSeverity)) {
     const notifyTitle = `【${amplified ? "危·已入AI" : threat}】负面舆情 - ${a.domain || ""}`;
     // Queue/Worker invocations can end immediately after this function returns,
     // so both independent notification paths are explicitly awaited.
@@ -280,7 +289,7 @@ export async function dispatchHighThreatAlert(a: {
     }
     log.info(`High-threat alert created + dispatched ${a.url}`);
   } else {
-    log.info(`High-threat alert row created (realtime push disabled) ${a.url}`);
+    log.info(`High-threat alert row created (not pushed) ${a.url}`);
   }
   return { created: true, content };
 }
@@ -316,6 +325,8 @@ export async function escalateArticleAlert(a: {
   const history = parseEscalations(alert.escalations);
   const step: AlertEscalation = { at: Date.now(), from: alert.severity, to: target, reason: reasons.join("，") };
   await db.updateAlertEscalation(alert.id, { severity: target, title: alert.title, escalations: [...history, step].slice(-20) });
+
+  if (alert.eventId) await db.raiseAlertEvent(alert.eventId, target, step.reason);
 
   const cfg = await getPushConfig();
   const deliveryEnabled = options?.deliveryEnabledOverride ?? cfg.realtimeEnabled;

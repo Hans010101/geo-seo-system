@@ -26,6 +26,11 @@ export const WIDE_SIMILAR = 15;
 const SERIOUS_TOPIC =
   /起诉|诉讼|立案|被捕|逮捕|拘留|通缉|监管|制裁|洗钱|非法集资|冻结|调查|罚款|诈骗|欺诈|传销|盗币|被盗|黑客|漏洞|攻击|跑路|暴雷|脱锚|\b(?:SEC|lawsuits?|sue[ds]?|indict\w*|fraud\w*|launder\w*|sanction\w*|hack\w*|exploit\w*|depeg\w*|investigat\w*|arrest\w*)\b/i;
 
+/** The legal/security words a title contains, lower-cased. */
+export function seriousTopics(title: string | null | undefined): string[] {
+  return (title || "").match(new RegExp(SERIOUS_TOPIC.source, "gi"))?.map((word) => word.toLowerCase()) ?? [];
+}
+
 /** Platforms whose posts carry a real follower count; web pages report 0 for sites without accounts. */
 const ACCOUNT_PLATFORMS = new Set([
   "weibo", "x", "xiaohongshu", "bilibili", "douyin", "kuaishou", "tieba", "zhihu", "binance_square", "gate_square",

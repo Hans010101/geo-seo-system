@@ -22,6 +22,7 @@ import { boundedJson } from "./bounded-json";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { sql } from "drizzle-orm";
 import { COOKIE_NAME } from "../shared/const";
+import { SECURITY_HEADERS } from "../shared/security-headers";
 import {
   appRouter,
   runCloudflareGeoWeeklyShard,
@@ -97,6 +98,12 @@ app.use("*", async (c, next) => {
       await next();
     });
   });
+});
+
+// Same protection as client/public/_headers, which Pages applies to static files only.
+app.use("*", async (c, next) => {
+  await next();
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) c.res.headers.set(name, value);
 });
 
 // ─── Health ───

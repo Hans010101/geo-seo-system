@@ -1,4 +1,4 @@
-import { eq, ne, desc, asc, and, or, gte, lte, sql, inArray, like, count, avg } from "drizzle-orm";
+import { eq, ne, isNull, isNotNull, desc, asc, and, or, gte, lte, sql, inArray, like, count, avg } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
@@ -43,7 +43,7 @@ import {
   type InsertMonitorReport,
 } from "../drizzle/schema";
 import { MONITOR_RETENTION_DAYS } from "./monitor/util";
-import { hammingHex, simHashBands, SIMHASH_MAX_DISTANCE } from "./monitor/signals";
+import { hammingHex, parseEscalations, severityRank, simHashBands, SIMHASH_MAX_DISTANCE } from "./monitor/signals";
 
 
 type Database = ReturnType<typeof drizzle>;
@@ -635,6 +635,8 @@ export async function listAlerts(filters?: { severity?: string; isRead?: boolean
   if (filters?.domain === "sentiment") conditions.push(eq(alerts.alertType, "negative_article"));
   if (filters?.domain === "geo") conditions.push(ne(alerts.alertType, "negative_article"));
   conditions.push(eq(alerts.status, targetStatus as any));
+  // Alerts merged into an event are listed under it (listAlertEventMembers).
+  conditions.push(isNull(alerts.eventId));
   // A dedup key represents one event. Older occurrences remain auditable, but only
   // the latest row is shown and counted in the action queue.
   conditions.push(sql`(${alerts.dedupKey} IS NULL OR ${alerts.id} = (
@@ -670,6 +672,7 @@ export async function listAlerts(filters?: { severity?: string; isRead?: boolean
         SELECT COUNT(*) FROM alerts a3
         WHERE a3.dedupKey = ${alerts.dedupKey} AND a3.status = ${targetStatus}
       ) END`,
+      mergedCount: sql<number>`(SELECT COUNT(*) FROM alerts m WHERE m.eventId = ${alerts.id})`,
       createdAt: alerts.createdAt,
       questionText: questions.text,
     })
@@ -690,6 +693,50 @@ export async function createAlert(data: InsertAlert): Promise<number | undefined
   if (!db) return undefined;
   const [result] = await db.insert(alerts).values(data).returning({ id: alerts.id });
   return result?.id;
+}
+
+/** Open negative_article events of the last hours with what event matching needs, newest first. */
+export async function listOpenAlertEvents(withinHours: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db
+    .select({ id: alerts.id, severity: alerts.severity, title: monitorArticles.title, summary: monitorArticles.analysisSummary })
+    .from(alerts)
+    .innerJoin(monitorArticles, eq(monitorArticles.urlHash, sql`substr(${alerts.dedupKey}, 18)`))
+    .where(and(
+      eq(alerts.alertType, "negative_article"),
+      eq(alerts.status, "active"),
+      isNull(alerts.eventId),
+      gte(alerts.createdAt, new Date(Date.now() - withinHours * 3_600_000)),
+    ))
+    .orderBy(desc(alerts.id))
+    .limit(300);
+}
+
+export async function listAlertEventMembers(eventId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db
+    .select({ id: alerts.id, severity: alerts.severity, title: alerts.title, description: alerts.description, createdAt: alerts.createdAt })
+    .from(alerts)
+    .where(eq(alerts.eventId, eventId))
+    .orderBy(desc(alerts.id))
+    .limit(100);
+}
+
+/** The event takes the highest severity of its alerts. */
+export async function raiseAlertEvent(eventId: number, severity: string, reason: string) {
+  const db = await getDb();
+  if (!db) return;
+  const [event] = await db
+    .select({ severity: alerts.severity, title: alerts.title, escalations: alerts.escalations })
+    .from(alerts).where(eq(alerts.id, eventId)).limit(1);
+  if (!event || severityRank(severity) <= severityRank(event.severity)) return;
+  await updateAlertEscalation(eventId, {
+    severity,
+    title: event.title,
+    escalations: [...parseEscalations(event.escalations), { at: Date.now(), from: event.severity, to: severity, reason }].slice(-20),
+  });
 }
 
 export async function markAlertRead(id: number) {
@@ -729,6 +776,8 @@ export async function setAlertStatus(
     ? and(eq(alerts.dedupKey, current.dedupKey), eq(alerts.status, "active"))
     : eq(alerts.id, id);
   await db.update(alerts).set(patch).where(eventWhere);
+  // Closing an event closes the alerts merged into it.
+  await db.update(alerts).set(patch).where(and(eq(alerts.eventId, id), eq(alerts.status, "active")));
 }
 
 // H3 (2026-06): "has the same (qid×platform×type) been alerted recently?" check.
@@ -754,7 +803,7 @@ export async function getActiveAlertByDedupKey(dedupKey: string) {
   const db = await getDb();
   if (!db) return undefined;
   const rows = await db
-    .select({ id: alerts.id, severity: alerts.severity, title: alerts.title, escalations: alerts.escalations })
+    .select({ id: alerts.id, severity: alerts.severity, title: alerts.title, escalations: alerts.escalations, eventId: alerts.eventId })
     .from(alerts)
     .where(and(eq(alerts.dedupKey, dedupKey), eq(alerts.status, "active")))
     .orderBy(desc(alerts.id))
@@ -1480,6 +1529,24 @@ export async function getMonitorArticleById(id: number) {
   if (!article) return undefined;
   const rule = article.domain ? await getMonitorSourceRuleByDomain(article.domain) : undefined;
   return { ...article, stance: rule?.stance ?? null, authorityLevel: rule?.authorityLevel ?? null };
+}
+
+/** Stored articles whose analysis failed: first seen after `sinceMs`, but not in the last half hour. */
+export async function listUnanalyzedArticleIds(sinceMs: number, limit: number): Promise<number[]> {
+  const db = await getDb();
+  if (!db) return [];
+  const rows = await db
+    .select({ id: monitorArticles.id })
+    .from(monitorArticles)
+    .where(and(
+      isNull(monitorArticles.analyzedAt),
+      isNotNull(monitorArticles.contentMd),
+      gte(monitorArticles.firstSeenAt, sinceMs),
+      lte(monitorArticles.firstSeenAt, Date.now() - 30 * 60_000),
+    ))
+    .orderBy(desc(monitorArticles.id))
+    .limit(limit);
+  return rows.map((row) => row.id);
 }
 
 // List for the table — skips the big contentMd field (mirrors listCollections), leftJoins stance.
