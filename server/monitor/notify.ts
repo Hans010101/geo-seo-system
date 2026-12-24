@@ -16,6 +16,7 @@ import {
   type AlertEscalation,
   type SpreadInput,
 } from "./signals";
+import { WIDE_SIMILAR } from "./threat";
 
 const CFG = {
   briefingEnabled: "monitor_briefing_enabled",
@@ -210,6 +211,8 @@ export async function dispatchHighThreatAlert(a: {
   sentimentScore: number | null;
   summary: string | null;
   threatLevel?: string | null; // actual threat of THIS article (may be medium now that threshold is configurable)
+  /** Reach or topic already lifted the threat to "high"; it must not count again towards "critical". */
+  threatRaised?: boolean;
   /** Engagement / author / vendor-similar signals of the post (raise severity one step). */
   spread?: SpreadInput;
 }, options?: {
@@ -237,7 +240,7 @@ export async function dispatchHighThreatAlert(a: {
   const amplified = pen.aiPlatforms > 0;
   const threat = a.threatLevel === "high" ? "高" : a.threatLevel === "medium" ? "中" : a.threatLevel === "low" ? "低" : "—";
   const spread = spreadReasons(a.spread);
-  const severity = negativeAlertSeverity(a.threatLevel, a.sentimentScore, amplified, spread.length > 0);
+  const severity = a.threatRaised ? "high" : negativeAlertSeverity(a.threatLevel, a.sentimentScore, amplified, spread.length > 0);
   const penLine = amplified
     ? `\n🔴 GEO 穿透: ${pen.matchLevel === "url" ? "此帖" : "此信源"}近 ${CITATION_WINDOW_DAYS} 天已被 ${pen.aiPlatforms} 个 AI 平台引用（${pen.platformList.slice(0, 6).join("/")}${pen.platformList.length > 6 ? "…" : ""}，累计 ${pen.citationCount} 次）— 负面正被 AI 放大`
     : "";
@@ -307,6 +310,8 @@ export async function escalateArticleAlert(a: {
   if (reasons.length === 0) return { escalated: false };
   const target = negativeAlertSeverity(a.threatLevel, null, false, true);
   if (severityRank(target) <= severityRank(alert.severity)) return { escalated: false };
+  // "critical" needs more than the reach that made the post "high": many copies or an influential repost.
+  if (target === "critical" && (a.spread.similarCount ?? 0) < WIDE_SIMILAR && !a.extraReasons?.length) return { escalated: false };
 
   const history = parseEscalations(alert.escalations);
   const step: AlertEscalation = { at: Date.now(), from: alert.severity, to: target, reason: reasons.join("，") };

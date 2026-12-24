@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emptyAnswerError, shouldLimitReasoning } from "./llm-answer";
+import { answerMaxTokens, emptyAnswerError, shouldLimitReasoning } from "./llm-answer";
 
 describe("GEO answer validation", () => {
   it("accepts any visible answer text", () => {
@@ -24,5 +24,16 @@ describe("GEO answer validation", () => {
     expect(shouldLimitReasoning("length", "some text")).toBe(true);
     expect(shouldLimitReasoning("length", "长".repeat(3000))).toBe(false);
     expect(shouldLimitReasoning("stop", "some text")).toBe(false);
+  });
+
+  it("leaves room for reasoning on OpenRouter and falls back to a shorter limit after a timeout", () => {
+    expect(answerMaxTokens("chatgpt", true)).toBe(8_000);
+    expect(answerMaxTokens("tongyi", true)).toBe(7_000);
+    expect(answerMaxTokens("yuanbao", true)).toBe(9_000);
+    expect(answerMaxTokens("doubao", true)).toBe(6_000);
+    expect(answerMaxTokens("chatgpt", false)).toBe(4_096);
+    expect(answerMaxTokens("chatgpt", true, 1_536)).toBe(1_536);
+    expect(answerMaxTokens("chatgpt", true, undefined, true)).toBe(4_096);
+    expect(answerMaxTokens("yuanbao", true, undefined, true)).toBe(6_000);
   });
 });
