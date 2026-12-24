@@ -37,6 +37,25 @@ export function binanceBrowserNeedsFallback(result: BinanceBrowserSearchResult):
   return !result.ok || result.posts.length === 0;
 }
 
+// Binance's CDN started refusing the search page on 2026-12-22/23. That is the site's decision, so we don't
+// work around it: note it, ask once a day with one query, and resume by ourselves when it answers again.
+const REFUSED = /request could not be satisfied|request blocked|access denied|human verification|verify (?:that )?you are human|captcha|HTTP 403/i;
+
+export function binanceAccessRefused(diagnostics: BinanceBrowserQueryDiagnostic[]): boolean {
+  return diagnostics.length > 0 && diagnostics.every((item) => item.status === "failed")
+    && diagnostics.some((item) => REFUSED.test(`${item.pageTitle || ""} ${item.bodyPreview || ""} ${item.error || ""}`));
+}
+
+/** While refused, only the 09:40 (Beijing) cycle asks again. */
+export function binanceProbeDue(refusedSince: string | null | undefined, shanghaiHour: number): boolean {
+  return !refusedSince || shanghaiHour === 9;
+}
+
+export function binanceErrorText(item: BinanceBrowserQueryDiagnostic): string {
+  if (binanceAccessRefused([item])) return `${item.query}: 币安拒绝访问搜索页，已改为每天试一次`;
+  return `${item.query}: ${item.error}${item.pageTitle ? `（页面：${item.pageTitle.slice(0, 80)}）` : ""}`;
+}
+
 type JsonRecord = Record<string, unknown>;
 
 function record(value: unknown): JsonRecord | null {

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  binanceAccessRefused,
+  binanceErrorText,
+  binanceProbeDue,
   binanceQueryBatches,
   binanceBrowserNeedsFallback,
   isBinanceSearchResponse,
@@ -120,5 +123,25 @@ describe("isBinanceSearchResponse", () => {
       "https://www.binance.com/bapi/composite/v2/friendly/pgc/feed/search/list",
     )).toBe(true);
     expect(isBinanceSearchResponse("https://example.com/bapi/feed/search/list")).toBe(false);
+  });
+});
+
+describe("Binance refusing the search page", () => {
+  const failed = { query: "孙宇晨", status: "failed" as const, posts: 0, error: "no Binance Square search payload observed" };
+  const refused = { ...failed, pageTitle: "ERROR: The request could not be satisfied" };
+
+  it("is told apart from other failures", () => {
+    expect(binanceAccessRefused([refused, failed])).toBe(true);
+    expect(binanceAccessRefused([refused, { ...failed, status: "success" }])).toBe(false);
+    expect(binanceAccessRefused([failed])).toBe(false);
+    expect(binanceAccessRefused([])).toBe(false);
+    expect(binanceErrorText(refused)).toContain("拒绝访问");
+    expect(binanceErrorText({ ...failed, pageTitle: "币安广场" })).toContain("（页面：币安广场）");
+  });
+
+  it("is asked again once a day until it answers", () => {
+    expect(binanceProbeDue("", 15)).toBe(true);
+    expect(binanceProbeDue("1798000000000", 15)).toBe(false);
+    expect(binanceProbeDue("1798000000000", 9)).toBe(true);
   });
 });

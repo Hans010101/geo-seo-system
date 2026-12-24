@@ -5,6 +5,10 @@ const dbMocks = vi.hoisted(() => ({
   updateAlertEscalation: vi.fn(),
   getSysConfig: vi.fn(),
   foldSimilarIntoMonitorArticle: vi.fn(),
+  updateMonitorArticle: vi.fn(),
+  getMonitorSourceRuleByDomain: vi.fn(),
+  findRecentAlertByDedupKey: vi.fn(),
+  createAlert: vi.fn(),
 }));
 const notifyMocks = vi.hoisted(() => ({ dispatchNotification: vi.fn(), sendEmailAlert: vi.fn() }));
 vi.mock("../db", () => dbMocks);
@@ -12,7 +16,7 @@ vi.mock("../_core/notification", () => ({ dispatchNotification: notifyMocks.disp
 vi.mock("./email-alert", () => ({ sendEmailAlert: notifyMocks.sendEmailAlert, buildAlertEmailHtml: () => "" }));
 
 import { escalateArticleAlert, negativeAlertSeverity } from "./notify";
-import { foldCopyIntoArticle } from "./spread";
+import { foldCopyIntoArticle, refreshArticleMetrics } from "./spread";
 
 const article = {
   url: "https://m.weibo.cn/detail/1", urlHash: "abc", title: "孙宇晨被骂到道歉", domain: "m.weibo.cn",
@@ -94,5 +98,38 @@ describe("foldCopyIntoArticle", () => {
     dbMocks.foldSimilarIntoMonitorArticle.mockResolvedValue({ id: 3, threatLevel: "none", similarCount: 9 });
     expect(await foldCopyIntoArticle(3, { sourcePlatform: "web" })).toEqual({ folded: true, escalated: false });
     expect(dbMocks.getActiveAlertByDedupKey).not.toHaveBeenCalled();
+  });
+
+  it("does not call a post critical for the same reach that made it high", async () => {
+    dbMocks.getActiveAlertByDedupKey.mockResolvedValue({ id: 9, severity: "high", title: "t", escalations: [] });
+    dbMocks.foldSimilarIntoMonitorArticle.mockResolvedValue({ id: 3, urlHash: "abc", threatLevel: "high", similarCount: 6 });
+    expect((await foldCopyIntoArticle(3, { sourcePlatform: "web" }, { deliveryEnabledOverride: false })).escalated).toBe(false);
+    dbMocks.foldSimilarIntoMonitorArticle.mockResolvedValue({ id: 3, urlHash: "abc", threatLevel: "high", similarCount: 15 });
+    expect((await foldCopyIntoArticle(3, { sourcePlatform: "web" }, { deliveryEnabledOverride: false })).escalated).toBe(true);
+  });
+});
+
+describe("refreshArticleMetrics", () => {
+  const row = {
+    id: 5, url: "https://x.com/a/status/1", urlHash: "h", title: "孙宇晨惊天大瓜", domain: "x.com", sourcePlatform: "x",
+    threatLevel: "medium", sentimentScore: 1, relevance: "high", similarCount: 0, authorFollowers: 10_210,
+    likeCount: 3, commentCount: 0, shareCount: 0, viewCount: 100,
+  } as any;
+  beforeEach(() => vi.clearAllMocks());
+
+  it("raises the threat and alert once a stored post takes off", async () => {
+    dbMocks.getSysConfig.mockResolvedValue("medium");
+    dbMocks.getActiveAlertByDedupKey.mockResolvedValue({ id: 7, severity: "medium", title: "t", escalations: [] });
+    expect(await refreshArticleMetrics(row, { likeCount: 835, shareCount: 146, viewCount: 464_056 }, { deliveryEnabledOverride: false })).toBe(true);
+    expect(dbMocks.updateMonitorArticle.mock.calls).toEqual([
+      [5, { likeCount: 835, shareCount: 146, viewCount: 464_056 }], [5, { threatLevel: "high" }],
+    ]);
+    expect(dbMocks.updateAlertEscalation.mock.calls[0][1].severity).toBe("high");
+  });
+
+  it("ignores missing, smaller or barely larger counts", async () => {
+    expect(await refreshArticleMetrics(row, undefined)).toBe(false);
+    expect(await refreshArticleMetrics(row, { likeCount: 1, viewCount: 105 })).toBe(false);
+    expect(dbMocks.updateMonitorArticle).not.toHaveBeenCalled();
   });
 });

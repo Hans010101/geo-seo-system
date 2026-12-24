@@ -13,7 +13,7 @@ import {
 } from "./sources/chinese-social-source";
 import { isTrustedDiscoveryPublishedAt, verifySourcePublishedAt } from "./source-date";
 import { dispatchHighThreatAlert, sendBriefing, alertThresholdMet, type BriefingItem } from "./notify";
-import { metricsColumns, simHashHex } from "./signals";
+import { metricsColumns, postSpread, simHashHex, type SpreadInput } from "./signals";
 import { contentRejection, discoveryMatches, firstPartyAnalysis } from "./first-party";
 import { foldCopyIntoArticle } from "./spread";
 import {
@@ -292,7 +292,7 @@ export async function runMonitorCycle(opts?: MonitorCycleOptions): Promise<Monit
         if (contentMd.length > 0) {
           stats.analysisAttempted++;
           try {
-            analysis = firstPartyAnalysis(p, await analyzeArticle({ url: p.url, title, contentMd, snippet: p.contentSnippet || "", fetchStatus }));
+            analysis = firstPartyAnalysis(p, await analyzeArticle({ url: p.url, title, contentMd, snippet: p.contentSnippet || "", fetchStatus, sourcePlatform: p.sourcePlatform, spread: postSpread(p.metrics) }));
           } catch (e: any) {
             stats.analysisFailed++;
             const message = String(e?.message || e).slice(0, 240);
@@ -369,7 +369,8 @@ export async function runMonitorCycle(opts?: MonitorCycleOptions): Promise<Monit
                 sentimentScore: analysis.sentimentScore,
                 summary: analysis.summary,
                 threatLevel: analysis.threatLevel,
-                spread: { ...p.metrics, similarCount: p.metrics?.vendorSimilar ?? 0 },
+                threatRaised: analysis.threatRaised,
+                spread: postSpread(p.metrics),
               }, opts?.alertPushMinSeverity ? { pushMinSeverity: opts.alertPushMinSeverity } : undefined);
               if (res.created) stats.realtimeAlerts++;
             } catch (e: any) {
@@ -413,6 +414,8 @@ export async function reanalyzeArticle(id: number): Promise<boolean> {
     contentMd: a.contentMd || "",
     snippet: "",
     fetchStatus: (a.fetchStatus as any) || "full",
+    sourcePlatform: a.sourcePlatform,
+    spread: a as SpreadInput,
   });
   await db.updateMonitorArticle(id, {
     sentimentScore: analysis.sentimentScore,

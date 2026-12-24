@@ -2,9 +2,9 @@ import * as db from "../server/db";
 import { withHyperdriveDatabase } from "../server/db";
 import { withCloudflareEnv, type CloudflareRuntimeEnv } from "../server/_core/cloudflare-env";
 import { analyzeArticle, shouldStoreMonitorAnalysis } from "../server/monitor/analyzer";
-import { metricsColumns, simHashHex } from "../server/monitor/signals";
+import { metricsColumns, postSpread, simHashHex } from "../server/monitor/signals";
 import { contentRejection, discoveryMatches, firstPartyAnalysis, limitDiscovered } from "../server/monitor/first-party";
-import { foldCopyIntoArticle } from "../server/monitor/spread";
+import { foldCopyIntoArticle, refreshArticleMetrics } from "../server/monitor/spread";
 import {
   alertThresholdMet,
   dispatchHighThreatAlert,
@@ -106,8 +106,11 @@ import type {
   NotificationAcceptanceRecord,
 } from "./migration-acceptance-types";
 import {
-  binanceQueryBatches,
+  binanceAccessRefused,
   binanceBrowserNeedsFallback,
+  binanceErrorText,
+  binanceProbeDue,
+  binanceQueryBatches,
   type BinanceBrowserSearchResult,
 } from "./binance-square-browser";
 import {
@@ -359,7 +362,7 @@ const SOURCE_LIMITS: Record<string, number> = {
   wechat: 20,
   gate_square: 8,
   telegram: 5,
-  x: 20,
+  x: 30,
   binance_square_browser: 15,
   xiaohongshu_serper: 10,
   douyin_serper: 10,
@@ -398,6 +401,9 @@ const BINANCE_STATUS_KEYS = {
   summary: "cf_binance_last_summary",
   error: "cf_binance_last_error",
 } as const;
+
+/** Epoch ms since Binance refuses the search page; empty while it answers. */
+const BINANCE_REFUSED_KEY = "cf_binance_refused_since";
 
 const WECHAT_STATUS_KEYS = {
   status: "cf_wechat_last_status",
@@ -764,6 +770,7 @@ function buildDiscoveryTasks(
   keywords: Keyword[],
   budgetGrant: { firecrawl: number; serper: number; xAvailable: boolean },
   env: QueueEnv,
+  runBinance: boolean,
 ): DiscoveryTask[] {
   const base = {
     kind: "discovery" as const,
@@ -831,7 +838,7 @@ function buildDiscoveryTasks(
         budgetReserved: true,
       }]
     : [];
-  const binance = binanceDue(cycle, env)
+  const binance = runBinance
     ? [{
         ...base,
         taskId: `${BINANCE_BROWSER_SOURCE}:0`,
@@ -882,7 +889,8 @@ async function bootstrap(task: BootstrapTask, env: QueueEnv): Promise<void> {
     priority: item.priority,
   }));
   const isNews = task.profile === "monitor_primary_news";
-  const runBinance = binanceDue(task, env);
+  const runBinance = binanceDue(task, env) && (Boolean(task.forceBinance) ||
+    binanceProbeDue(await db.getSysConfig(BINANCE_REFUSED_KEY), shanghaiParts(task.scheduledTime).hour));
   const runChineseSocial = chineseSocialDue(task, env);
   const chineseSocialKeywordCount = configuredChineseSocialKeywords(env, keywords).length;
   const chineseSocialSerperCalls = runChineseSocial
@@ -896,7 +904,7 @@ async function bootstrap(task: BootstrapTask, env: QueueEnv): Promise<void> {
       : (runBinance ? 1 : 0) + chineseSocialSerperCalls,
     firecrawl: gateDue(task) && gateFirecrawlEnabled ? GATE_LIST_URLS.length : 0,
   });
-  const discoveryTasks = buildDiscoveryTasks(task, keywords, budgetGrant, env);
+  const discoveryTasks = buildDiscoveryTasks(task, keywords, budgetGrant, env, runBinance);
   const maxArticles = isNews
     ? positiveInt(env.CLOUDFLARE_PRIMARY_NEWS_MAX_ARTICLES, 12)
     : positiveInt(env.CLOUDFLARE_PRIMARY_SOCIAL_MAX_ARTICLES, 14);
@@ -952,7 +960,7 @@ function sourceDiagnostic(
 ): SourceDiagnostic {
   const errors = result.diagnostics
     .filter((item) => item.error)
-    .map((item) => `${item.query}: ${item.error}`)
+    .map(binanceErrorText)
     .slice(0, 3);
   const status =
     !result.ok
@@ -1056,9 +1064,10 @@ async function searchBinanceViaSerper(env: QueueEnv): Promise<DiscoveredPost[]> 
 async function fetchBinancePosts(
   env: QueueEnv,
   serperBudgetReserved: boolean,
+  probeOnly = false,
 ): Promise<{ result: BinanceBrowserSearchResult; provider: "browser" | "serper" }> {
   const startedAt = Date.now();
-  const queries = binanceQueries(env);
+  const queries = binanceQueries(env).slice(0, probeOnly ? 1 : undefined);
   const results: BinanceBrowserSearchResult[] = [];
   for (const batch of binanceQueryBatches(queries, 2)) {
     results.push(...await Promise.all(batch.map(async (query): Promise<BinanceBrowserSearchResult> => {
@@ -1540,10 +1549,17 @@ async function finishDiscovery(
 async function discoverBinance(task: DiscoveryTask, env: QueueEnv): Promise<void> {
   const writeEnabled = env.CLOUDFLARE_BINANCE_WRITE_ENABLED === "true";
   const mode = writeEnabled ? "write" : "shadow";
+  const refusedSince = await db.getSysConfig(BINANCE_REFUSED_KEY);
   const { result, provider } = await fetchBinancePosts(
     env,
     task.budgetReserved === true,
+    Boolean(refusedSince),
   );
+  if (binanceAccessRefused(result.diagnostics)) {
+    if (!refusedSince) await db.setSysConfig(BINANCE_REFUSED_KEY, String(Date.now()));
+  } else if (refusedSince && result.queriesSucceeded > 0) {
+    await db.setSysConfig(BINANCE_REFUSED_KEY, "");
+  }
 
   const posts = matchBinancePosts(result.posts, task.keywords);
 
@@ -2205,6 +2221,18 @@ async function discover(task: DiscoveryTask, env: QueueEnv): Promise<void> {
     }
   }
   const xErrors = task.sourceName === "x" ? getXErrors() : [];
+  const discovered = posts.size;
+  if (task.sourceName === "x" && posts.size > 0) {
+    // Popular posts come back every cycle: update their engagement instead of spending queue slots on them.
+    for (const row of await db.listMonitorArticleSpread(Array.from(posts.keys()))) {
+      const known = posts.get(row.urlHash);
+      if (!known) continue;
+      await refreshArticleMetrics(row, known.post.metrics, {
+        deliveryEnabledOverride: getCloudflareFeatureFlags(env).realtimeAlerts,
+      });
+      posts.delete(row.urlHash);
+    }
+  }
   browserErrors.push(...xErrors);
   if (task.sourceName === "gate_square" && posts.size === 0) {
     const gateDiagnostic = getGateRenderDiagnostic(task.shard);
@@ -2221,6 +2249,7 @@ async function discover(task: DiscoveryTask, env: QueueEnv): Promise<void> {
       };
       return (
         freshnessRank(a.post) - freshnessRank(b.post) ||
+        (a.post.rank ?? 0) - (b.post.rank ?? 0) ||
         (b.post.publishedAt || 0) - (a.post.publishedAt || 0)
       );
     }), SOURCE_LIMITS[task.sourceName] || 3);
@@ -2239,7 +2268,7 @@ async function discover(task: DiscoveryTask, env: QueueEnv): Promise<void> {
     })));
   }
   await finishDiscovery(task, env, {
-    discovered: posts.size,
+    discovered,
     enqueued: selected.length,
     failed: (queriesAttempted > 0 && queriesSucceeded === 0) || xErrors.length > 0,
     sourceName: task.sourceName.replace(/_serper$/, ""),
@@ -2248,12 +2277,12 @@ async function discover(task: DiscoveryTask, env: QueueEnv): Promise<void> {
         ? "failed"
         : browserErrors.length > 0
           ? "partial"
-          : posts.size > 0 ? "success" : "empty",
+          : discovered > 0 ? "success" : "empty",
       provider: chineseSocial && browserSuccesses > 0
         ? "browser"
         : fallbackReasons.size > 0 ? "publisher"
         : task.sourceName.endsWith("_serper") ? "serper" : undefined,
-      discovered: posts.size,
+      discovered,
       enqueued: selected.length,
       durationMs: Date.now() - startedAt,
       browserMs,
@@ -2470,6 +2499,8 @@ async function candidate(task: CandidateTask, env: QueueEnv): Promise<void> {
         contentMd,
         snippet: post.contentSnippet || "",
         fetchStatus,
+        sourcePlatform: post.sourcePlatform,
+        spread: postSpread(post.metrics),
       }));
     } catch (error) {
       analysisFailed = true;
@@ -2534,7 +2565,8 @@ async function candidate(task: CandidateTask, env: QueueEnv): Promise<void> {
         sentimentScore: analysis.sentimentScore,
         summary: analysis.summary,
         threatLevel: analysis.threatLevel,
-        spread: { ...post.metrics, similarCount: post.metrics?.vendorSimilar ?? 0 },
+        threatRaised: analysis.threatRaised,
+        spread: postSpread(post.metrics),
       }, {
         deliveryEnabledOverride: true,
       });

@@ -33,6 +33,21 @@ export function shouldLimitReasoning(finishReason: string | null | undefined, co
 export const REASONING_SETTINGS: Readonly<Record<string, { maxTokens: number; effort: "minimal" | "low" | "medium" }>> = {
   doubao: { maxTokens: 6_000, effort: "low" },
   // 2026-12-17: Yuanbao (tencent/hy4) reasons by default; low effort matches the app's default fast answers.
-  yuanbao: { maxTokens: 6_000, effort: "low" },
-  wenxin: { maxTokens: 6_000, effort: "low" },
+  yuanbao: { maxTokens: 9_000, effort: "low" },
+  wenxin: { maxTokens: 9_000, effort: "low" },
 };
+
+// Output limit for one answer. 2026-12-24: 53 of 372 answers were cut at the old 4,096 (ChatGPT 13/31,
+// Tongyi 12/31) because hidden reasoning counts too. Tongyi writes ~60 tokens/s, so its limit keeps a full
+// answer inside PER_CALL_TIMEOUT_MS. After a timeout the retry goes back to the old, faster limit.
+const BASE_MAX_TOKENS = 4_096;
+const OPENROUTER_MAX_TOKENS = 8_000;
+const OPENROUTER_PLATFORM_MAX_TOKENS: Readonly<Record<string, number>> = { tongyi: 7_000 };
+
+export function answerMaxTokens(platform: string, isOpenRouter: boolean, requested?: number, timedOut = false): number {
+  if (requested != null) return Math.min(BASE_MAX_TOKENS, Math.max(256, requested));
+  const configured = REASONING_SETTINGS[platform]?.maxTokens;
+  if (timedOut) return Math.min(configured ?? BASE_MAX_TOKENS, 6_000);
+  if (configured) return configured;
+  return isOpenRouter ? OPENROUTER_PLATFORM_MAX_TOKENS[platform] ?? OPENROUTER_MAX_TOKENS : BASE_MAX_TOKENS;
+}

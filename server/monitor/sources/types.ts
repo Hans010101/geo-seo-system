@@ -31,6 +31,8 @@ export interface DiscoveredPost {
   metrics?: PostMetrics;
   /** Written by the monitored person himself: kept without keyword checks (server/monitor/first-party.ts). */
   firstParty?: boolean;
+  /** The source's own priority (0 first). Without it the newest posts are taken first. */
+  rank?: number;
 }
 
 export interface SocialSource {

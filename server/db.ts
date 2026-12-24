@@ -1359,6 +1359,41 @@ export async function findSimilarMonitorArticle(hex: string, days = 7) {
   return best;
 }
 
+/** What the threat score and alert escalation need to know about a stored article. */
+const ARTICLE_SPREAD_COLUMNS = {
+  id: monitorArticles.id,
+  url: monitorArticles.url,
+  urlHash: monitorArticles.urlHash,
+  title: monitorArticles.title,
+  domain: monitorArticles.domain,
+  sourcePlatform: monitorArticles.sourcePlatform,
+  threatLevel: monitorArticles.threatLevel,
+  similarCount: monitorArticles.similarCount,
+  similarPlatforms: monitorArticles.similarPlatforms,
+  authorName: monitorArticles.authorName,
+  authorFollowers: monitorArticles.authorFollowers,
+  authorVerified: monitorArticles.authorVerified,
+  likeCount: monitorArticles.likeCount,
+  commentCount: monitorArticles.commentCount,
+  shareCount: monitorArticles.shareCount,
+  viewCount: monitorArticles.viewCount,
+  sentimentScore: monitorArticles.sentimentScore,
+  relevance: monitorArticles.relevance,
+  analysisSummary: monitorArticles.analysisSummary,
+};
+
+export async function listMonitorArticleSpread(urlHashes: string[]) {
+  const db = await getDb();
+  if (!db) return [];
+  const rows = [];
+  for (let i = 0; i < urlHashes.length; i += 50) {
+    rows.push(...await db.select(ARTICLE_SPREAD_COLUMNS).from(monitorArticles)
+      .where(inArray(monitorArticles.urlHash, urlHashes.slice(i, i + 50))));
+  }
+  return rows;
+}
+export type MonitorArticleSpread = Awaited<ReturnType<typeof listMonitorArticleSpread>>[number];
+
 /**
  * Count one more copy (another URL with the same or nearly the same text) against an article and
  * return its spread fields for alert escalation.
@@ -1382,24 +1417,7 @@ export async function foldSimilarIntoMonitorArticle(id: number, copyPlatform: st
       similarPlatforms: platforms.slice(0, 20),
     })
     .where(eq(monitorArticles.id, id))
-    .returning({
-      id: monitorArticles.id,
-      url: monitorArticles.url,
-      urlHash: monitorArticles.urlHash,
-      title: monitorArticles.title,
-      domain: monitorArticles.domain,
-      sourcePlatform: monitorArticles.sourcePlatform,
-      threatLevel: monitorArticles.threatLevel,
-      similarCount: monitorArticles.similarCount,
-      similarPlatforms: monitorArticles.similarPlatforms,
-      authorName: monitorArticles.authorName,
-      authorFollowers: monitorArticles.authorFollowers,
-      authorVerified: monitorArticles.authorVerified,
-      likeCount: monitorArticles.likeCount,
-      commentCount: monitorArticles.commentCount,
-      shareCount: monitorArticles.shareCount,
-      viewCount: monitorArticles.viewCount,
-    });
+    .returning(ARTICLE_SPREAD_COLUMNS);
   return row;
 }
 

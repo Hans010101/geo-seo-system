@@ -1,6 +1,6 @@
 // Monitoring analysis stays on Workers AI. OpenRouter is reserved for GEO model observation.
 // Prompt structure mirrors the production analyzeCollection, extended for monitoring.
-// threatLevel is computed deterministically from source authority × sentiment intensity × stance × relevance.
+// threatLevel is computed deterministically (server/monitor/threat.ts), not by the model.
 import { type Message } from "../_core/llm";
 import * as db from "../db";
 import {
@@ -8,6 +8,8 @@ import {
   type CloudflareRuntimeEnv,
   type WorkersAiBinding,
 } from "../_core/cloudflare-env";
+import type { SpreadInput } from "./signals";
+import { assessThreat, type ThreatLevel } from "./threat";
 import { domainOf } from "./util";
 
 const CLOUDFLARE_ANALYSIS_MODEL = "@cf/meta/llama-3.1-8b-instruct-fast";
@@ -27,13 +29,15 @@ const ANALYSIS_JSON_SCHEMA = {
 } as const;
 
 export type Relevance = "high" | "medium" | "low" | "irrelevant";
-export type ThreatLevel = "high" | "medium" | "low" | "none";
+export type { ThreatLevel } from "./threat";
 
 export type MonitorAnalysis = {
   relevance: Relevance;
   relevanceReason: string;
   sentimentScore: number;
   threatLevel: ThreatLevel;
+  /** "high" because of the post's reach or topic rather than its source. */
+  threatRaised: boolean;
   summary: string;
   promptTokens: number | null;
   completionTokens: number | null;
@@ -158,24 +162,10 @@ async function analyzeWithWorkersAi(
   throw new Error(`Workers AI analysis failed after retry: ${String(lastError instanceof Error ? lastError.message : lastError).slice(0, 300)}`);
 }
 
-// Deterministic threat = negative-sentiment intensity × source authority × relevance weight, shifted by stance.
-function computeThreat(
-  sentimentScore: number,
-  relevance: Relevance,
-  authorityLevel: number,
-  stance: "hostile" | "neutral" | "friendly"
-): ThreatLevel {
-  if (relevance === "irrelevant") return "none";
-  const neg = sentimentScore <= 2 ? 3 - sentimentScore : 0; // 1→2, 2→1, ≥3→0 (only negatives threaten)
-  if (neg === 0) return "none";
-  const relWeight: Record<Relevance, number> = { high: 1, medium: 0.7, low: 0.4, irrelevant: 0 };
-  let score = neg * authorityLevel * relWeight[relevance];
-  if (stance === "hostile") score += 3;
-  else if (stance === "friendly") score -= 2;
-  if (score >= 13) return "high";
-  if (score >= 6) return "medium";
-  if (score > 0) return "low";
-  return "none";
+// Stylised "math" letters (𝗧𝗥𝗢𝗡) cost several tokens each and made the model return invalid JSON.
+const STYLED_LETTERS = /[\u{1D400}-\u{1D7FF}]/u;
+export function plainLetters(text: string): string {
+  return STYLED_LETTERS.test(text) ? text.normalize("NFKC") : text;
 }
 
 function buildPrompt(title: string, body: string, partial: boolean): string {
@@ -217,12 +207,14 @@ export async function analyzeArticle(input: {
   contentMd: string;
   snippet: string;
   fetchStatus: "full" | "partial" | "failed";
+  sourcePlatform?: string | null;
+  spread?: SpreadInput;
 }): Promise<MonitorAnalysis> {
-  const body = (input.contentMd || input.snippet || "").slice(0, 6000);
+  const body = plainLetters(input.contentMd || input.snippet || "").slice(0, 6000);
   const partial = input.fetchStatus !== "full";
   const messages: Message[] = [
     { role: "system", content: "You are a professional brand reputation analyst. Always respond with valid JSON only." },
-    { role: "user", content: buildPrompt(input.title || "", body, partial) },
+    { role: "user", content: buildPrompt(plainLetters(input.title || ""), body, partial) },
   ];
   const env = runtimeEnv();
   if (!env.AI) throw new Error("Workers AI binding missing: monitoring analysis cannot run");
@@ -231,12 +223,15 @@ export async function analyzeArticle(input: {
 
   const domain = domainOf(input.url);
   const rule = domain ? await db.getMonitorSourceRuleByDomain(domain) : undefined;
-  const threatLevel = computeThreat(
-    parsed.sentimentScore,
-    parsed.relevance,
-    rule?.authorityLevel ?? 5,
-    (rule?.stance as any) ?? "neutral"
-  );
+  const threat = assessThreat({
+    sentimentScore: parsed.sentimentScore,
+    relevance: parsed.relevance,
+    authorityLevel: rule?.authorityLevel,
+    stance: rule?.stance,
+    title: input.title,
+    sourcePlatform: input.sourcePlatform,
+    spread: input.spread,
+  });
 
   const entities = parsed.keyEntities.join("、");
   const summary = `${parsed.summary}${entities ? `\n关键实体: ${entities}` : ""}`;
@@ -245,7 +240,8 @@ export async function analyzeArticle(input: {
     relevance: parsed.relevance,
     relevanceReason: parsed.relevanceReason,
     sentimentScore: parsed.sentimentScore,
-    threatLevel,
+    threatLevel: threat.level,
+    threatRaised: threat.raised,
     summary,
     promptTokens,
     completionTokens,

@@ -51,7 +51,7 @@ import { getMarketLinkage, getMarketOverview, setMarketAlertSettings } from "./m
 import { generateBrief, getBrief, getBriefRecipientIds, getBriefSettings, listBriefs, previewBriefToOwner, resolveBriefRecipients, setBriefRecipient, setBriefSettings } from "./brief";
 import { getExternalGeoAnswer, getExternalGeoOverview, getExternalGeoSupplier, getGenoptimaTopics, listExternalGeoAnswers, listPercentDailyStats } from "./external";
 import { getFactCoverage } from "./fact-coverage";
-import { REASONING_SETTINGS, emptyAnswerError, shouldLimitReasoning } from "./llm-answer";
+import { REASONING_SETTINGS, answerMaxTokens, emptyAnswerError, shouldLimitReasoning } from "./llm-answer";
 import * as claims from "./collection-claims";
 import * as orAccounts from "./openrouter-accounts";
 import { NEW_ROW_MIN_MS, PER_CALL_TIMEOUT_MS, ROUND_BUDGET_MS, SHORT_NEW_ROW_MIN_MS, SHORT_ROUND_BUDGET_MS, RoundDeadlineError, attemptTimeoutMs } from "./collection-claims";
@@ -410,7 +410,7 @@ async function callExternalLLM(
   messages: { role: string; content: string }[],
   traceId: string,
   providerOverride?: "openrouter",
-  maxTokens = 4096,
+  maxTokens?: number,
   deadline?: number,
 ): Promise<LLMCallTelemetry> {
   const config = await resolveApiConfig(platform, providerOverride);
@@ -436,6 +436,7 @@ async function callExternalLLM(
   let accountIdx = 0;
   let fallbackReason: string | null = null;
   let limitReasoning = false;
+  let timedOut = false;
   const reasoningSettings = REASONING_SETTINGS[platform];
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
@@ -469,7 +470,7 @@ async function callExternalLLM(
         body: JSON.stringify({
           model: config.model,
           messages,
-          max_tokens: reasoningSettings ? reasoningSettings.maxTokens : Math.min(4096, Math.max(256, maxTokens)),
+          max_tokens: answerMaxTokens(platform, isOpenRouter, reasoningSettings ? undefined : maxTokens, timedOut),
           ...(isOpenRouter && reasoningSettings
             ? { reasoning: { effort: limitReasoning ? "minimal" : reasoningSettings.effort } }
             : isOpenRouter && limitReasoning ? { reasoning: { effort: "low" } } : {}),
@@ -543,6 +544,7 @@ async function callExternalLLM(
       clearTimeout(timer);
       log.warn(`External API attempt ${attempt} failed for ${platform}: ${error.message}`, { traceId });
       if (controller.signal.aborted && cutByRound) throw new RoundDeadlineError();
+      timedOut = timedOut || controller.signal.aborted;
       if (attempt === maxRetries) {
         if (controller.signal.aborted) throw new Error(`模型 ${Math.round(timeoutMs / 1000)} 秒内未返回`);
         throw error;

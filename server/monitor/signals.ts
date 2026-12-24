@@ -174,6 +174,11 @@ export const INFLUENTIAL_FOLLOWERS = 100_000;
 
 export type SpreadInput = PostMetrics & { similarCount?: number | null };
 
+/** Spread fields of a post as a source reported them. */
+export function postSpread(m: PostMetrics | undefined): SpreadInput {
+  return { ...m, similarCount: m?.vendorSimilar ?? 0 };
+}
+
 const wan = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000) / 10}万` : String(n));
 
 /** Why a post counts as spreading (empty = not spreading). Used to raise alert severity. */
