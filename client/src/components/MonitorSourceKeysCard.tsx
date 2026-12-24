@@ -30,7 +30,7 @@ const PROVIDERS = [
     label: "GetXAPI（X/推特）",
     defaultBase: "https://api.getxapi.com",
     icon: AtSign,
-    hint: "监控 @justinsuntron 本人推文 + 关键词提及（唯一付费源，约 $0.05/千条，护栏在监控页）",
+    hint: "监控 @justinsuntron 本人推文 + 关键词提及（唯一付费源，约 $0.07/千条，护栏在监控页）",
   },
 ];
 

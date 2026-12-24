@@ -16,8 +16,8 @@ const KEYS = {
 export const DEFAULTS = { firecrawlLimit: 800, serperLimit: 30000, xLimit: 60000, maxPerCycle: 80 };
 // Firecrawl scrape = 1 credit/page. Rough USD conversion for cost accounting (Hobby $16 / ~19k credits).
 export const FIRECRAWL_USD_PER_CREDIT = 0.00083;
-// GetXAPI: $0.001 per call of ~20 tweets ≈ $0.05 / 1000 tweets. Default cap 60000 tweets/month ≈ $3/mo.
-export const X_USD_PER_TWEET = 0.00005;
+// GetXAPI: one $0.001 timeline call + three $0.0015 searches per ~80 tweets ≈ $0.07 / 1000. Default cap 60000/month ≈ $4/mo.
+export const X_USD_PER_TWEET = 0.00007;
 
 // Live in-memory snapshot for the current cycle (populated by beginCycle()).
 let live = {

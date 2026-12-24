@@ -3,7 +3,7 @@
 //   (1) @justinsuntron 本人时间线 (user/tweets) — first-party, clean, always kept (attributed to the person).
 //   (2) 关键词提及 (advanced_search) — where negative 舆情 lives, BUT raw "Latest" is a spam firehose
 //       Top lanes control noise; a small Latest lane keeps low-engagement breaking news from disappearing.
-// Cost: $0.001 per call of ~20 tweets (≈ $0.05/1000), budget-gated via budget.hasXBudget()/addXUsage() (monitor_x_monthly_limit).
+// Cost: $0.001 (timeline) or $0.0015 (search) per call of ~20 tweets (≈ $0.07/1000), budget-gated via budget.hasXBudget()/addXUsage() (monitor_x_monthly_limit).
 import * as db from "../../db";
 import * as budget from "../budget";
 import { log, keywordMatchesText, fetchWithTimeout } from "../util";
@@ -13,6 +13,9 @@ import type { SocialSource, DiscoveredPost, SearchOpts } from "./types";
 /** globalApiKeys row name; the retired "TwitterAPI" row is never read, so its key goes nowhere. */
 export const X_KEY_NAME = "GetXAPI";
 const BASE_DEFAULT = "https://api.getxapi.com";
+// v2 takes the same parameters and returns the same tweets. On 2026-12-24 the provider's status page
+// (getxapi.com/status) showed v1 serving 6% of requests over 24 h and v2 100%.
+const SEARCH_PATH = "/twitter/tweet/advanced_search_v2";
 const OWN_HANDLE = "justinsuntron"; // 孙宇晨本人主账号
 // advanced_search supports OR + since_time. SPLIT into a Chinese and an English query (not one combined):
 // a single Top-ranked OR query is dominated by higher-engagement English crypto-Twitter and buries the
@@ -126,7 +129,7 @@ async function ensureTweets(opts?: SearchOpts): Promise<Tw[]> {
   // (2) 关键词提及 — a small realtime lane plus ranked zh/en lanes.
   for (const lane of SEARCH_LANES) {
     try {
-      const j = await apiGet(base, "/twitter/tweet/advanced_search", { q: `${lane.query} since_time:${since}`, product: lane.queryType }, apiKey);
+      const j = await apiGet(base, SEARCH_PATH, { q: `${lane.query} since_time:${since}`, product: lane.queryType }, apiKey);
       const tws: any[] = j.tweets;
       succeeded++;
       pulled += tws.length;

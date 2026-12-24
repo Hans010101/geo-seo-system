@@ -9,7 +9,7 @@ vi.mock("../../db", () => ({
 }));
 vi.mock("../budget", () => ({
   hasXBudget: mocks.hasBudget, addQueuedXUsage: mocks.queuedUsage, addXUsage: mocks.usage,
-  X_USD_PER_TWEET: 0.00005,
+  X_USD_PER_TWEET: 0.00007,
 }));
 vi.mock("../util", async (importOriginal) => ({
   ...await importOriginal<typeof import("../util")>(),
@@ -49,7 +49,7 @@ describe("X collection error reporting", () => {
     const calls = mocks.fetch.mock.calls.map(([url, init]) => ({ url: new URL(url), init }));
     expect(calls[0].url.href).toBe("https://api.getxapi.com/twitter/user/tweets?userName=justinsuntron");
     expect(calls.slice(1).map(({ url }) => [url.pathname, url.searchParams.get("product")])).toEqual([
-      ["/twitter/tweet/advanced_search", "Latest"], ["/twitter/tweet/advanced_search", "Top"], ["/twitter/tweet/advanced_search", "Top"],
+      ["/twitter/tweet/advanced_search_v2", "Latest"], ["/twitter/tweet/advanced_search_v2", "Top"], ["/twitter/tweet/advanced_search_v2", "Top"],
     ]);
     expect(calls[1].url.searchParams.get("q")).toMatch(/"孙宇晨".* since_time:\d+$/);
     for (const { init } of calls) expect(init.headers).toEqual({ Authorization: "Bearer test-secret" });
