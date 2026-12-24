@@ -4,6 +4,7 @@ import { withCloudflareEnv, type CloudflareRuntimeEnv } from "../server/_core/cl
 import { analyzeArticle, shouldStoreMonitorAnalysis } from "../server/monitor/analyzer";
 import { metricsColumns, postSpread, simHashHex } from "../server/monitor/signals";
 import { contentRejection, discoveryMatches, firstPartyAnalysis, limitDiscovered } from "../server/monitor/first-party";
+import { retryFailedAnalyses } from "../server/monitor/pipeline";
 import { foldCopyIntoArticle, refreshArticleMetrics } from "../server/monitor/spread";
 import {
   alertThresholdMet,
@@ -2911,6 +2912,14 @@ async function postCycle(task: PostCycleTask, env: QueueEnv): Promise<void> {
   record.finishedAt = Date.now();
   if (errors.length > 0) record.error = errors.join("; ").slice(0, 300);
   await recordAcceptance(env, "/record-notification", record);
+  if (flags.realtimeAlerts) {
+    try {
+      const retried = await retryFailedAnalyses({ deliveryEnabledOverride: true });
+      if (retried.attempted > 0) console.log(JSON.stringify({ event: "cloudflare_analysis_retry.result", cycleId: task.cycleId, ...retried }));
+    } catch (error) {
+      console.error(`[Monitor Queue] analysis retry: ${String(error).slice(0, 300)}`);
+    }
+  }
   console.log(JSON.stringify({
     event: "cloudflare_post_cycle.result",
     ...record,

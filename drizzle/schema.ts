@@ -223,10 +223,13 @@ export const alerts = mysqlTable("alerts", {
   resolutionNote: text("resolutionNote"),
   // Severity timeline for negative_article alerts: [{at, from?, to, reason}] (server/monitor/signals.ts).
   escalations: json("escalations"),
+  // First alert of the same event (server/monitor/alert-event.ts); null = this alert stands for its event.
+  eventId: int("eventId"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, (table) => [
   index("alerts_status_createdAt_idx").on(table.status, table.createdAt),
   index("alerts_dedup_status_createdAt_idx").on(table.dedupKey, table.status, table.createdAt),
+  index("alerts_eventId_idx").on(table.eventId),
 ]);
 
 export type Alert = typeof alerts.$inferSelect;

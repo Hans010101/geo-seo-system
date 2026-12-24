@@ -6,6 +6,7 @@ import { fetchArticle } from "./fetch/router";
 import { analyzeArticle, shouldStoreMonitorAnalysis } from "./analyzer";
 import * as budget from "./budget";
 import { enabledSources } from "./sources/registry";
+import { OWN_HANDLE } from "./sources/x-source";
 import type { DiscoveredPost } from "./sources/types";
 import {
   CHINESE_SOCIAL_SOURCE_NAMES,
@@ -404,11 +405,14 @@ export async function runMonitorCycle(opts?: MonitorCycleOptions): Promise<Monit
   return stats;
 }
 
-// Re-run the analyzer on an already-stored article (using its saved content) under the current prompt.
-export async function reanalyzeArticle(id: number): Promise<boolean> {
+/** A failed analysis is tried again after each cycle for this long. */
+const RETRY_WINDOW_MS = 36 * 3_600_000;
+const RETRY_PER_CYCLE = 5;
+
+async function analyzeStored(id: number) {
   const a = await db.getMonitorArticleById(id);
-  if (!a) return false;
-  const analysis = await analyzeArticle({
+  if (!a) return null;
+  const result = await analyzeArticle({
     url: a.url,
     title: a.title,
     contentMd: a.contentMd || "",
@@ -417,6 +421,9 @@ export async function reanalyzeArticle(id: number): Promise<boolean> {
     sourcePlatform: a.sourcePlatform,
     spread: a as SpreadInput,
   });
+  // The founder's own posts stay visible whatever they are about (first-party.ts).
+  const own = a.sourcePlatform === "x" && a.url.toLowerCase().includes(`/${OWN_HANDLE}/`);
+  const analysis = own && result.relevance === "irrelevant" ? { ...result, relevance: "low" as const } : result;
   await db.updateMonitorArticle(id, {
     sentimentScore: analysis.sentimentScore,
     relevance: analysis.relevance,
@@ -428,5 +435,40 @@ export async function reanalyzeArticle(id: number): Promise<boolean> {
     completionTokens: analysis.completionTokens,
     costUsd: analysis.costUsd != null ? String(analysis.costUsd) : null,
   });
-  return true;
+  return { article: a, analysis };
+}
+
+// Re-run the analyzer on an already-stored article (using its saved content) under the current prompt.
+export async function reanalyzeArticle(id: number): Promise<boolean> {
+  return (await analyzeStored(id)) != null;
+}
+
+/** Analyses stored articles whose first analysis failed, and raises the alerts they missed. */
+export async function retryFailedAnalyses(options?: { deliveryEnabledOverride?: boolean }) {
+  const stats = { attempted: 0, analyzed: 0, alerts: 0 };
+  for (const id of await db.listUnanalyzedArticleIds(Date.now() - RETRY_WINDOW_MS, RETRY_PER_CYCLE)) {
+    stats.attempted++;
+    try {
+      const done = await analyzeStored(id);
+      if (!done) continue;
+      stats.analyzed++;
+      const { article, analysis } = done;
+      if (!await alertThresholdMet(analysis.threatLevel)) continue;
+      const alert = await dispatchHighThreatAlert({
+        url: article.url,
+        urlHash: article.urlHash,
+        title: article.title || "",
+        domain: article.domain,
+        sentimentScore: analysis.sentimentScore,
+        summary: analysis.summary,
+        threatLevel: analysis.threatLevel,
+        threatRaised: analysis.threatRaised,
+        spread: article as SpreadInput,
+      }, options);
+      if (alert.created) stats.alerts++;
+    } catch (e: any) {
+      log.warn(`Retry analysis ${id} failed: ${String(e?.message || e).slice(0, 160)}`);
+    }
+  }
+  return stats;
 }

@@ -4,12 +4,37 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useState } from "react";
-import { Bell, CheckCheck, Eye, Check, X, ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
+import { Bell, CheckCheck, Eye, Check, X, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 import { SEVERITY_LABELS, SEVERITY_COLORS, PLATFORM_LABELS, type Platform } from "@shared/geo-types";
 import { getAlertSourceUrl } from "@/lib/alertSource";
 import { escalationSteps } from "@/lib/spread";
 export { getAlertSourceUrl } from "@/lib/alertSource";
+
+/** The other posts of a merged event, loaded when opened. */
+function EventMembers({ id }: { id: number }) {
+  const { data, isLoading } = trpc.alerts.members.useQuery({ id });
+  if (isLoading) return <p className="text-xs text-muted-foreground mt-2">加载中…</p>;
+  return (
+    <ul className="mt-2 space-y-1.5 border-l pl-3">
+      {(data ?? []).map((member) => {
+        const url = getAlertSourceUrl(member.description);
+        const text = member.title.replace(/^负面舆情\[威胁.\]:\s*/, "");
+        return (
+          <li key={member.id} className="flex items-baseline gap-2 text-xs">
+            <span className="shrink-0" style={{ color: SEVERITY_COLORS[member.severity] }}>{SEVERITY_LABELS[member.severity]}</span>
+            {url
+              ? <a href={url} target="_blank" rel="noopener noreferrer" className="min-w-0 truncate hover:underline">{text}</a>
+              : <span className="min-w-0 truncate">{text}</span>}
+            <span className="ml-auto shrink-0 text-muted-foreground">
+              {new Date(member.createdAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 export default function AlertCenter() {
   const pageSize = 50;
@@ -20,6 +45,7 @@ export default function AlertCenter() {
     const d = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("domain");
     return d === "geo" || d === "sentiment" ? d : "all";
   });
+  const [openEvent, setOpenEvent] = useState<number | null>(null);
   const [statusFilter, setStatusFilter] = useState<"active" | "resolved" | "dismissed">("active");
 
   const { data: alertsResult, isLoading } = trpc.alerts.list.useQuery({
@@ -181,6 +207,18 @@ export default function AlertCenter() {
                           累计 {alert.occurrenceCount} 次
                         </Badge>
                       )}
+                      {alert.mergedCount > 0 && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-5 px-1.5 text-[10px]"
+                          aria-expanded={openEvent === alert.id}
+                          onClick={() => setOpenEvent(openEvent === alert.id ? null : alert.id)}
+                        >
+                          同一事件另 {alert.mergedCount} 条
+                          {openEvent === alert.id ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                        </Button>
+                      )}
                     </div>
                     {alert.description && (
                       <p className="text-sm text-muted-foreground mt-1.5">{alert.description}</p>
@@ -199,6 +237,7 @@ export default function AlertCenter() {
                         {alert.resolutionNote ? ` · ${alert.resolutionNote}` : ""}
                       </p>
                     )}
+                    {openEvent === alert.id && <EventMembers id={alert.id} />}
                     {sourceUrl && (
                       <Button variant="outline" size="sm" className="mt-3" asChild>
                         <a href={sourceUrl} target="_blank" rel="noopener noreferrer" aria-label={`查看原文：${alert.title}（新标签页）`}>

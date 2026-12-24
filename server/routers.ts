@@ -1755,6 +1755,11 @@ const alertsRouter = router({
       return db.listAlerts(input || {});
     }),
 
+  /** Alerts merged into an event. */
+  members: protectedProcedure
+    .input(z.object({ id: z.number() }))
+    .query(({ input }) => db.listAlertEventMembers(input.id)),
+
   markRead: protectedProcedure
     .input(z.object({ id: z.number() }))
     .mutation(async ({ input }) => {

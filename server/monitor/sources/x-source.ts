@@ -18,7 +18,7 @@ const BASE_DEFAULT = "https://api.getxapi.com";
 // v2 takes the same parameters and returns the same tweets. On 2026-12-24 the provider's status page
 // (getxapi.com/status) showed v1 serving 6% of requests over 24 h and v2 100%.
 const SEARCH_PATH = "/twitter/tweet/advanced_search_v2";
-const OWN_HANDLE = "justinsuntron"; // 孙宇晨本人主账号
+export const OWN_HANDLE = "justinsuntron"; // 孙宇晨本人主账号
 // Chinese and English stay separate: in one Top-ranked query English crypto-Twitter buries the Chinese 舆情
 // (validated 2026-07-04: combined → 13en/0zh). Bare "TRON" is searched by Top only: its Latest stream is
 // almost entirely paid campaign posts. Order = priority when the queue has fewer slots than posts.
