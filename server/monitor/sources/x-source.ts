@@ -1,16 +1,18 @@
-// X (Twitter) via twitterapi.io — the ONLY paid source. Two streams, pulled ONCE per cycle (cached,
+// X (Twitter) via GetXAPI (twitterapi.io shut down on 2026-12-19) — the ONLY paid source. Two streams, pulled ONCE per cycle (cached,
 // like RSS/telegram), then search(keyword) filters the pool locally:
-//   (1) @justinsuntron 本人时间线 (last_tweets) — first-party, clean, always kept (attributed to the person).
+//   (1) @justinsuntron 本人时间线 (user/tweets) — first-party, clean, always kept (attributed to the person).
 //   (2) 关键词提及 (advanced_search) — where negative 舆情 lives, BUT raw "Latest" is a spam firehose
 //       Top lanes control noise; a small Latest lane keeps low-engagement breaking news from disappearing.
-// Cost: $0.15/1000 tweets, budget-gated via budget.hasXBudget()/addXUsage() (monitor_x_monthly_limit).
+// Cost: $0.001 per call of ~20 tweets (≈ $0.05/1000), budget-gated via budget.hasXBudget()/addXUsage() (monitor_x_monthly_limit).
 import * as db from "../../db";
 import * as budget from "../budget";
 import { log, keywordMatchesText, fetchWithTimeout } from "../util";
 import { sanitizeMetrics, type PostMetrics } from "../signals";
 import type { SocialSource, DiscoveredPost, SearchOpts } from "./types";
 
-const BASE_DEFAULT = "https://api.twitterapi.io";
+/** globalApiKeys row name; the retired "TwitterAPI" row is never read, so its key goes nowhere. */
+export const X_KEY_NAME = "GetXAPI";
+const BASE_DEFAULT = "https://api.getxapi.com";
 const OWN_HANDLE = "justinsuntron"; // 孙宇晨本人主账号
 // advanced_search supports OR + since_time. SPLIT into a Chinese and an English query (not one combined):
 // a single Top-ranked OR query is dominated by higher-engagement English crypto-Twitter and buries the
@@ -36,7 +38,7 @@ type Tw = { url: string; text: string; author: string | null; publishedAt: numbe
 let cache: { at: number; tweets: Tw[]; errors: string[]; failed: boolean } | null = null;
 
 async function getCfg(): Promise<{ apiKey: string | null; base: string; minEng: number }> {
-  const key = await db.getGlobalApiKeyByName("TwitterAPI");
+  const key = await db.getGlobalApiKeyByName(X_KEY_NAME);
   const raw = await db.getSysConfig("monitor_x_min_engagement");
   const minEng = raw == null || raw === "" ? DEFAULT_MIN_ENGAGEMENT : parseInt(raw, 10);
   return {
@@ -48,20 +50,19 @@ async function getCfg(): Promise<{ apiKey: string | null; base: string; minEng: 
 
 async function apiGet(base: string, path: string, params: Record<string, string>, apiKey: string): Promise<any> {
   const qs = new URLSearchParams(params).toString();
-  const resp = await fetchWithTimeout(`${base}${path}?${qs}`, { headers: { "X-API-Key": apiKey } }, 20000);
+  const resp = await fetchWithTimeout(`${base}${path}?${qs}`, { headers: { Authorization: `Bearer ${apiKey}` } }, 20000);
   const body = (await resp.json().catch(() => null)) as Record<string, any> | null;
-  if (!resp.ok || body?.status === "error" || body?.status === "failed" || body?.success === false || body?.error) {
-    const hint = `${body?.message || ""} ${body?.msg || ""} ${body?.error || ""}`;
-    const reason = resp.status === 402 || /insufficient|not enough|recharge|balance|credits/i.test(hint)
-      ? "余额不足，请检查 TwitterAPI.io 余额并充值"
-      : resp.status === 401 || resp.status === 403
-        ? "鉴权失败，请检查 TwitterAPI.io API Key"
-        : resp.status === 429 ? "接口限流" : "接口返回错误";
+  if (!resp.ok || body?.error) {
+    // Judge by status only: twitterapi.io's shutdown notice mentioned balances and was misread as "no credit".
+    const reason = resp.status === 402 ? "余额不足，请到 GetXAPI 后台充值"
+      : resp.status === 401 || resp.status === 403 ? "鉴权失败，请检查 GetXAPI 密钥"
+      : resp.status === 410 ? "接口已停用，请到 GetXAPI 官网确认服务状态"
+      : resp.status === 429 ? "接口限流" : "接口返回错误";
     // Do not put upstream bodies (which may contain credentials) in logs or alerts.
-    throw new Error(`TwitterAPI.io ${reason} (${path}, HTTP ${resp.status})`);
+    throw new Error(`GetXAPI ${reason} (${path}, HTTP ${resp.status})`);
   }
-  if (!Array.isArray(body?.data?.tweets ?? body?.tweets)) {
-    throw new Error(`TwitterAPI.io 响应缺少 tweets 数组 (${path})`);
+  if (!Array.isArray(body?.tweets)) {
+    throw new Error(`GetXAPI 响应缺少 tweets 数组 (${path})`);
   }
   return body;
 }
@@ -91,7 +92,7 @@ async function ensureTweets(opts?: SearchOpts): Promise<Tw[]> {
     return cache.tweets;
   }
   const { apiKey, base, minEng } = await getCfg();
-  if (!apiKey) throw new Error("TwitterAPI.io 未配置 API Key");
+  if (!apiKey) throw new Error("GetXAPI 未配置 API Key");
   if (!opts?.budgetReserved && !budget.hasXBudget()) throw new Error("X 本月采集额度已用完");
 
   const since = Math.floor((Date.now() - WINDOW_DAYS * 86_400_000) / 1000);
@@ -103,8 +104,8 @@ async function ensureTweets(opts?: SearchOpts): Promise<Tw[]> {
 
   // (1) 本人时间线 — kept in full (first-party).
   try {
-    const j = await apiGet(base, "/twitter/user/last_tweets", { userName: OWN_HANDLE }, apiKey);
-    const tws: any[] = j?.data?.tweets || j?.tweets || [];
+    const j = await apiGet(base, "/twitter/user/tweets", { userName: OWN_HANDLE }, apiKey);
+    const tws: any[] = j.tweets;
     succeeded++;
     pulled += tws.length;
     for (const t of tws.slice(0, OWN_MAX)) {
@@ -116,8 +117,8 @@ async function ensureTweets(opts?: SearchOpts): Promise<Tw[]> {
   // (2) 关键词提及 — a small realtime lane plus ranked zh/en lanes.
   for (const lane of SEARCH_LANES) {
     try {
-      const j = await apiGet(base, "/twitter/tweet/advanced_search", { query: `${lane.query} since_time:${since}`, queryType: lane.queryType, cursor: "" }, apiKey);
-      const tws: any[] = j?.tweets || [];
+      const j = await apiGet(base, "/twitter/tweet/advanced_search", { q: `${lane.query} since_time:${since}`, product: lane.queryType }, apiKey);
+      const tws: any[] = j.tweets;
       succeeded++;
       pulled += tws.length;
       for (const t of tws.slice(0, lane.limit || SEARCH_PER_QUERY)) {
@@ -129,7 +130,7 @@ async function ensureTweets(opts?: SearchOpts): Promise<Tw[]> {
   }
 
   if (opts?.budgetReserved) await budget.addQueuedXUsage(pulled);
-  else budget.addXUsage(pulled); // record tweets billed (whole pages) — cost = pulled × $0.00015
+  else budget.addXUsage(pulled); // record tweets returned (whole pages)
   // Founder timeline was pushed first, so the cap keeps @justinsuntron before trimming mentions.
   const kept = out.slice(0, MAX_KEEP_PER_CYCLE);
   cache = { at: Date.now(), tweets: kept, errors, failed: succeeded === 0 };

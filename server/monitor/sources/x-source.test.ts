@@ -9,7 +9,7 @@ vi.mock("../../db", () => ({
 }));
 vi.mock("../budget", () => ({
   hasXBudget: mocks.hasBudget, addQueuedXUsage: mocks.queuedUsage, addXUsage: mocks.usage,
-  X_USD_PER_TWEET: 0.00015,
+  X_USD_PER_TWEET: 0.00005,
 }));
 vi.mock("../util", async (importOriginal) => ({
   ...await importOriginal<typeof import("../util")>(),
@@ -43,8 +43,28 @@ describe("X collection error reporting", () => {
     expect(getXErrors()).toEqual([]);
   });
 
-  it.each([200, 402])("reports insufficient balance at HTTP %s instead of successful empty results", async (status) => {
-    mocks.fetch.mockImplementation(async () => response({ status: "error", message: "Insufficient credits test-secret", tweets: [] }, status));
+  it("calls GetXAPI with its own key, paths and parameters", async () => {
+    await xSource.search("孙宇晨");
+    expect(mocks.getKey).toHaveBeenCalledWith("GetXAPI");
+    const calls = mocks.fetch.mock.calls.map(([url, init]) => ({ url: new URL(url), init }));
+    expect(calls[0].url.href).toBe("https://api.getxapi.com/twitter/user/tweets?userName=justinsuntron");
+    expect(calls.slice(1).map(({ url }) => [url.pathname, url.searchParams.get("product")])).toEqual([
+      ["/twitter/tweet/advanced_search", "Latest"], ["/twitter/tweet/advanced_search", "Top"], ["/twitter/tweet/advanced_search", "Top"],
+    ]);
+    expect(calls[1].url.searchParams.get("q")).toMatch(/"孙宇晨".* since_time:\d+$/);
+    for (const { init } of calls) expect(init.headers).toEqual({ Authorization: "Bearer test-secret" });
+  });
+
+  it("does not mistake a shutdown notice that mentions balances for an empty balance", async () => {
+    mocks.fetch.mockImplementation(async () => response({
+      status: "error", code: "service_discontinued", message: "Refunds for eligible unused paid balances are expected to begin",
+    }, 410));
+    await expect(xSource.search("孙宇晨")).rejects.toThrow("接口已停用");
+    expect(getXErrors().join()).not.toContain("余额");
+  });
+
+  it("reports insufficient balance instead of successful empty results", async () => {
+    mocks.fetch.mockImplementation(async () => response({ error: "Insufficient credits test-secret" }, 402));
     await expect(xSource.search("孙宇晨")).rejects.toThrow("余额不足");
     await expect(xSource.search("TRON")).rejects.toThrow("余额不足");
     expect(mocks.fetch).toHaveBeenCalledTimes(4);
@@ -64,7 +84,7 @@ describe("X collection error reporting", () => {
   });
 
   it("rejects malformed API responses but accepts genuine empty tweet arrays", async () => {
-    mocks.fetch.mockImplementation(async () => response({ status: "success" }));
+    mocks.fetch.mockImplementation(async () => response({ tweet_count: 0 }));
     await expect(xSource.search("孙宇晨")).rejects.toThrow("缺少 tweets 数组");
     __resetXCache();
     mocks.fetch.mockImplementation(async () => response({ tweets: [] }));
@@ -73,7 +93,7 @@ describe("X collection error reporting", () => {
   });
 
   it("retains successful search results and exposes partial failures for the queue alarm", async () => {
-    mocks.fetch.mockImplementation(async (url: string) => url.includes("last_tweets")
+    mocks.fetch.mockImplementation(async (url: string) => url.includes("/user/tweets")
       ? response({}, 429) : response({ tweets: [tweet] }));
     await expect(xSource.search("孙宇晨")).resolves.toHaveLength(1);
     expect(getXErrors()).toEqual([expect.stringContaining("接口限流")]);
