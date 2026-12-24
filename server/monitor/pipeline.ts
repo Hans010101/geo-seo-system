@@ -13,7 +13,8 @@ import {
 } from "./sources/chinese-social-source";
 import { isTrustedDiscoveryPublishedAt, verifySourcePublishedAt } from "./source-date";
 import { dispatchHighThreatAlert, sendBriefing, alertThresholdMet, type BriefingItem } from "./notify";
-import { metricsColumns, ruleNoiseReason, simHashHex } from "./signals";
+import { metricsColumns, simHashHex } from "./signals";
+import { contentRejection, discoveryMatches, firstPartyAnalysis } from "./first-party";
 import { foldCopyIntoArticle } from "./spread";
 import {
   normalizeUrl,
@@ -23,8 +24,6 @@ import {
   domainOf,
   hasCJK,
   detectContentLang,
-  keywordMatchesText,
-  monitorArticleMatchesKeywords,
   log,
 } from "./util";
 
@@ -131,7 +130,7 @@ export async function runMonitorCycle(opts?: MonitorCycleOptions): Promise<Monit
           const content = `${p.title || ""} ${p.fullContent || p.contentSnippet || ""}`;
           if (!(CHINESE_SOCIAL_SOURCE_NAMES.includes(source.name)
             ? chineseSocialKeywordMatchesText(kw.keyword, content)
-            : keywordMatchesText(kw.keyword, content))) continue;
+            : discoveryMatches(p, kw.keyword, content))) continue;
           const normUrl = normalizeUrl(p.url);
           const h = sha256(normUrl);
           const existing = discovered.get(h);
@@ -172,7 +171,7 @@ export async function runMonitorCycle(opts?: MonitorCycleOptions): Promise<Monit
       continue;
     }
     const { lang, allowed } = detectContentLang(`${p.title || ""} ${p.fullContent || p.contentSnippet || ""}`);
-    if (!allowed) {
+    if (!allowed && !p.firstParty) {
       langSkips[lang] = (langSkips[lang] || 0) + 1;
       continue;
     }
@@ -259,15 +258,15 @@ export async function runMonitorCycle(opts?: MonitorCycleOptions): Promise<Monit
         stats.sourceDist[p.sourcePlatform] = (stats.sourceDist[p.sourcePlatform] || 0) + 1;
         stats.fetchCostUsd += fetchCostUsd;
 
-        if (!monitorArticleMatchesKeywords(cur.matched, title, contentMd)) {
+        const rejection = contentRejection(p, cur.matched, title, contentMd);
+        if (rejection === "content_keyword_mismatch") {
           log.info(`Keyword verification: skipped unrelated fetched content ${p.url}`);
           continue;
         }
 
-        const noise = ruleNoiseReason(title, contentMd);
-        if (noise) {
+        if (rejection) {
           stats.ruleNoise++;
-          log.info(`Rule noise (${noise}): skipped ${p.url}`);
+          log.info(`Rule noise: skipped ${p.url}`);
           continue;
         }
 
@@ -293,7 +292,7 @@ export async function runMonitorCycle(opts?: MonitorCycleOptions): Promise<Monit
         if (contentMd.length > 0) {
           stats.analysisAttempted++;
           try {
-            analysis = await analyzeArticle({ url: p.url, title, contentMd, snippet: p.contentSnippet || "", fetchStatus });
+            analysis = firstPartyAnalysis(p, await analyzeArticle({ url: p.url, title, contentMd, snippet: p.contentSnippet || "", fetchStatus }));
           } catch (e: any) {
             stats.analysisFailed++;
             const message = String(e?.message || e).slice(0, 240);

@@ -26,7 +26,7 @@ const SEARCH_LANES = [
 // so all timeline tweets are attributed to any person-keyword rather than dropped by the entity filter.
 const PERSON_KW_RE = /孙宇晨|孙哥|justin\s*sun/i;
 const CACHE_TTL_MS = 8 * 60 * 1000; // one cycle shares one pull
-const OWN_MAX = 15;      // most-recent founder tweets to ingest
+const OWN_MAX = 20;      // most-recent founder tweets to ingest (one full page)
 const SEARCH_PER_QUERY = 20; // ingest per zh/en search
 const WINDOW_DAYS = 7;   // tweets are time-sensitive; 7d matches the other realtime sources
 const DEFAULT_MIN_ENGAGEMENT = 2; // mentions only; founder timeline is exempt
@@ -119,7 +119,7 @@ async function ensureTweets(opts?: SearchOpts): Promise<Tw[]> {
     pulled += tws.length;
     for (const t of tws.slice(0, OWN_MAX)) {
       const w = toTw(t, true);
-      if (w.url && w.text.length >= 5 && !seen.has(w.url)) { seen.add(w.url); out.push(w); }
+      if (w.url && w.text && !seen.has(w.url)) { seen.add(w.url); out.push(w); }
     }
   } catch (e: any) { errors.push(`timeline: ${String(e?.message || e).replaceAll(apiKey, "[redacted]").slice(0, 180)}`); }
 
@@ -168,6 +168,7 @@ export const xSource: SocialSource = {
       author: tw.author,
       publishedAt: tw.publishedAt,
       metrics: tw.metrics,
+      ...(tw.own && !/^RT @/.test(tw.text) ? { firstParty: true } : {}),
       sourceName: "x",
       sourcePlatform: "x",
       fetchEngineHint: "x_api",

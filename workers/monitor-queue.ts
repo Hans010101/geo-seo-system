@@ -2,7 +2,8 @@ import * as db from "../server/db";
 import { withHyperdriveDatabase } from "../server/db";
 import { withCloudflareEnv, type CloudflareRuntimeEnv } from "../server/_core/cloudflare-env";
 import { analyzeArticle, shouldStoreMonitorAnalysis } from "../server/monitor/analyzer";
-import { metricsColumns, ruleNoiseReason, simHashHex } from "../server/monitor/signals";
+import { metricsColumns, simHashHex } from "../server/monitor/signals";
+import { contentRejection, discoveryMatches, firstPartyAnalysis, limitDiscovered } from "../server/monitor/first-party";
 import { foldCopyIntoArticle } from "../server/monitor/spread";
 import {
   alertThresholdMet,
@@ -2191,7 +2192,7 @@ async function discover(task: DiscoveryTask, env: QueueEnv): Promise<void> {
       const content = `${post.title || ""} ${post.fullContent || post.contentSnippet || ""}`;
       if (!(chineseSocial
         ? chineseSocialKeywordMatchesText(keyword.keyword, content)
-        : keywordMatchesText(keyword.keyword, content))) continue;
+        : discoveryMatches(post, keyword.keyword, content))) continue;
       const normalizedUrl = normalizeUrl(post.url);
       const urlHash = sha256(normalizedUrl);
       const current = posts.get(urlHash);
@@ -2212,7 +2213,7 @@ async function discover(task: DiscoveryTask, env: QueueEnv): Promise<void> {
       return;
     }
   }
-  const selected = Array.from(posts.entries())
+  const selected = limitDiscovered(Array.from(posts.entries())
     .sort(([, a], [, b]) => {
       const freshnessRank = (post: DiscoveredPost) => {
         const freshness = monitorPublishedAtFreshness(post.publishedAt);
@@ -2222,8 +2223,7 @@ async function discover(task: DiscoveryTask, env: QueueEnv): Promise<void> {
         freshnessRank(a.post) - freshnessRank(b.post) ||
         (b.post.publishedAt || 0) - (a.post.publishedAt || 0)
       );
-    })
-    .slice(0, SOURCE_LIMITS[task.sourceName] || 3);
+    }), SOURCE_LIMITS[task.sourceName] || 3);
   if (selected.length > 0) {
     await env.MONITOR_QUEUE.sendBatch(selected.map(([urlHash, value]) => ({
       body: {
@@ -2372,19 +2372,16 @@ async function candidate(task: CandidateTask, env: QueueEnv): Promise<void> {
     await settleCandidate(env, task, `freshness_${freshness}`);
     return;
   }
-  if (!detectContentLang(`${post.title || ""} ${post.fullContent || post.contentSnippet || ""}`).allowed) {
+  if (!post.firstParty && !detectContentLang(`${post.title || ""} ${post.fullContent || post.contentSnippet || ""}`).allowed) {
     await settleCandidate(env, task, "language");
     return;
   }
 
   let contentMd = (post.fullContent || post.contentSnippet || "").slice(0, 20_000);
   const title = (post.title || contentMd.slice(0, 80)).slice(0, 512);
-  if (!monitorArticleMatchesKeywords(task.matchedKeywords, title, contentMd)) {
-    await settleCandidate(env, task, "content_keyword_mismatch");
-    return;
-  }
-  if (ruleNoiseReason(title, contentMd)) {
-    await settleCandidate(env, task, "rule_noise");
+  const rejection = contentRejection(post, task.matchedKeywords, title, contentMd);
+  if (rejection) {
+    await settleCandidate(env, task, rejection);
     return;
   }
   const rawContentHash = contentMd ? sha256(contentMd) : "";
@@ -2467,13 +2464,13 @@ async function candidate(task: CandidateTask, env: QueueEnv): Promise<void> {
   let analysisFailed = false;
   if (contentMd) {
     try {
-      analysis = await analyzeArticle({
+      analysis = firstPartyAnalysis(post, await analyzeArticle({
         url: post.url,
         title,
         contentMd,
         snippet: post.contentSnippet || "",
         fetchStatus,
-      });
+      }));
     } catch (error) {
       analysisFailed = true;
       console.error(`[Monitor Queue] analyze ${post.url}: ${String(error).slice(0, 300)}`);
