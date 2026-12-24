@@ -74,8 +74,20 @@ describe("X collection error reporting", () => {
     expect(mocks.usage).toHaveBeenCalledWith(0);
   });
 
+  it.each([429, 503])("retries a call the provider was too busy for (HTTP %s)", async (status) => {
+    mocks.fetch.mockResolvedValueOnce(response({ error: "Please try again shortly." }, status))
+      .mockImplementation(async () => response({ tweets: [tweet] }));
+    const search = xSource.search("孙宇晨");
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(search).resolves.toHaveLength(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(5);
+    expect(getXErrors()).toEqual([]);
+  });
+
   it("retries after the short failure cache expires", async () => {
-    mocks.fetch.mockImplementation(async () => response({}, 503));
+    mocks.fetch.mockImplementation(async () => response({}, 500));
     await expect(xSource.search("孙宇晨")).rejects.toThrow("接口返回错误");
     vi.advanceTimersByTime(8 * 60 * 1000 + 1);
     mocks.fetch.mockImplementation(async () => response({ tweets: [tweet] }));
@@ -95,7 +107,10 @@ describe("X collection error reporting", () => {
   it("retains successful search results and exposes partial failures for the queue alarm", async () => {
     mocks.fetch.mockImplementation(async (url: string) => url.includes("/user/tweets")
       ? response({}, 429) : response({ tweets: [tweet] }));
-    await expect(xSource.search("孙宇晨")).resolves.toHaveLength(1);
+    const search = xSource.search("孙宇晨");
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(search).resolves.toHaveLength(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(6); // timeline ×3, then the three search lanes
     expect(getXErrors()).toEqual([expect.stringContaining("接口限流")]);
     expect(mocks.usage).toHaveBeenCalledTimes(1);
     expect(mocks.usage).toHaveBeenCalledWith(3);

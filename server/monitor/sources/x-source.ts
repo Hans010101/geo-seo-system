@@ -48,9 +48,18 @@ async function getCfg(): Promise<{ apiKey: string | null; base: string; minEng: 
   };
 }
 
+/** GetXAPI answers 429/503 (unbilled) when its pool is briefly full; its docs ask for a retry with backoff. */
+const BUSY_RETRY_MS = [5_000, 15_000];
+
 async function apiGet(base: string, path: string, params: Record<string, string>, apiKey: string): Promise<any> {
   const qs = new URLSearchParams(params).toString();
-  const resp = await fetchWithTimeout(`${base}${path}?${qs}`, { headers: { Authorization: `Bearer ${apiKey}` } }, 20000);
+  const request = () => fetchWithTimeout(`${base}${path}?${qs}`, { headers: { Authorization: `Bearer ${apiKey}` } }, 20000);
+  let resp = await request();
+  for (const delay of BUSY_RETRY_MS) {
+    if (resp.status !== 429 && resp.status !== 503) break;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    resp = await request();
+  }
   const body = (await resp.json().catch(() => null)) as Record<string, any> | null;
   if (!resp.ok || body?.error) {
     // Judge by status only: twitterapi.io's shutdown notice mentioned balances and was misread as "no credit".
