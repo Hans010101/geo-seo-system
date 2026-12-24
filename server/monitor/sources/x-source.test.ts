@@ -55,6 +55,15 @@ describe("X collection error reporting", () => {
     for (const { init } of calls) expect(init.headers).toEqual({ Authorization: "Bearer test-secret" });
   });
 
+  it("marks the founder's own posts, but not his retweets or other people's posts", async () => {
+    const own = (id: string, text: string) => ({ ...tweet, id, text });
+    mocks.fetch.mockImplementation(async (url: string) => response({ tweets: url.includes("/user/tweets")
+      ? [own("1", "gm"), own("2", "RT @Cointelegraph: TRON surpasses 421 million accounts")]
+      : [{ ...tweet, id: "3", author: { userName: "someone" } }] }));
+    const posts = await xSource.search("孙宇晨");
+    expect(posts.map((p) => [p.url.split("/").pop(), p.firstParty])).toEqual([["1", true], ["2", undefined], ["3", undefined]]);
+  });
+
   it("does not mistake a shutdown notice that mentions balances for an empty balance", async () => {
     mocks.fetch.mockImplementation(async () => response({
       status: "error", code: "service_discontinued", message: "Refunds for eligible unused paid balances are expected to begin",

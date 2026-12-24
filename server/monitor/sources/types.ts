@@ -29,6 +29,8 @@ export interface DiscoveredPost {
   fetchCostUsdHint?: number;
   /** Engagement and author fields when the source reports them (server/monitor/signals.ts). */
   metrics?: PostMetrics;
+  /** Written by the monitored person himself: kept without keyword checks (server/monitor/first-party.ts). */
+  firstParty?: boolean;
 }
 
 export interface SocialSource {
