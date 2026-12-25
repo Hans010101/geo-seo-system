@@ -71,7 +71,7 @@ export type MonitorCycleOptions = {
   suppressNotifications?: boolean;
   // External pilot input never invokes discovery or the paid full-text router.
   importPosts?: DiscoveredPost[];
-  // Noisy imported channels (Mac-collected Weibo/Tieba) record medium alerts without pushing them.
+  // Imported channels record medium alerts without pushing them.
   alertPushMinSeverity?: "high" | "critical";
 };
 
@@ -464,7 +464,7 @@ export async function retryFailedAnalyses(options?: { deliveryEnabledOverride?: 
         threatLevel: analysis.threatLevel,
         threatRaised: analysis.threatRaised,
         spread: article as SpreadInput,
-      }, options);
+      }, { ...options, pushMinSeverity: "high" }); // late, and possibly from a channel whose medium alerts are not pushed
       if (alert.created) stats.alerts++;
     } catch (e: any) {
       log.warn(`Retry analysis ${id} failed: ${String(e?.message || e).slice(0, 160)}`);

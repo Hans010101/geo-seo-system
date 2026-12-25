@@ -51,7 +51,7 @@ import { getMarketLinkage, getMarketOverview, setMarketAlertSettings } from "./m
 import { generateBrief, getBrief, getBriefRecipientIds, getBriefSettings, listBriefs, previewBriefToOwner, resolveBriefRecipients, setBriefRecipient, setBriefSettings } from "./brief";
 import { getExternalGeoAnswer, getExternalGeoOverview, getExternalGeoSupplier, getGenoptimaTopics, listExternalGeoAnswers, listPercentDailyStats } from "./external";
 import { getFactCoverage } from "./fact-coverage";
-import { REASONING_SETTINGS, answerMaxTokens, emptyAnswerError, shouldLimitReasoning } from "./llm-answer";
+import { REASONING_SETTINGS, answerMaxTokens, emptyAnswerError, shouldLimitReasoning, WEB_SEARCH_PLATFORMS, webSearchPlugins } from "./llm-answer";
 import * as claims from "./collection-claims";
 import * as orAccounts from "./openrouter-accounts";
 import { NEW_ROW_MIN_MS, PER_CALL_TIMEOUT_MS, ROUND_BUDGET_MS, SHORT_NEW_ROW_MIN_MS, SHORT_ROUND_BUDGET_MS, RoundDeadlineError, attemptTimeoutMs } from "./collection-claims";
@@ -472,8 +472,9 @@ async function callExternalLLM(
           messages,
           max_tokens: answerMaxTokens(platform, isOpenRouter, reasoningSettings ? undefined : maxTokens, timedOut),
           ...(isOpenRouter && reasoningSettings
-            ? { reasoning: { effort: limitReasoning ? "minimal" : reasoningSettings.effort } }
+            ? { reasoning: { effort: limitReasoning ? reasoningSettings.retryEffort ?? "minimal" : reasoningSettings.effort } }
             : isOpenRouter && limitReasoning ? { reasoning: { effort: "low" } } : {}),
+          ...(isOpenRouter ? webSearchPlugins(platform) : {}),
         }),
         signal: controller.signal,
       });
@@ -519,7 +520,11 @@ async function callExternalLLM(
       const totalTokens = data.usage?.total_tokens ?? (promptTokens != null && completionTokens != null ? promptTokens + completionTokens : null);
       // Cost on OpenRouter is computed from the price table (input/output per-token). We charge on `config.model`
       // (what we requested) so the math matches OPENROUTER_PRICING; data.model may rewrite to a routed variant.
-      const costUsd = provider === "openrouter" ? calcCostUsd(config.model, promptTokens, completionTokens) : null;
+      // The table has no search fee, so web-search answers use the amount OpenRouter actually charged.
+      const charged = WEB_SEARCH_PLATFORMS.has(platform) ? Number(data.usage?.cost) : NaN;
+      const costUsd = provider !== "openrouter" ? null
+        : charged > 0 ? Math.round(charged * 1_000_000) / 1_000_000
+        : calcCostUsd(config.model, promptTokens, completionTokens);
 
       log.info(`External API success for ${platform}`, {
         traceId, model: data.model || config.model, contentLength: content.length, latencyMs,

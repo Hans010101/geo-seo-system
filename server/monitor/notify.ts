@@ -276,10 +276,12 @@ export async function dispatchHighThreatAlert(a: {
     const notifyTitle = `【${amplified ? "危·已入AI" : threat}】负面舆情 - ${a.domain || ""}`;
     // Queue/Worker invocations can end immediately after this function returns,
     // so both independent notification paths are explicitly awaited.
-    const emailHtml = buildAlertEmailHtml({ title: a.title, domain: a.domain, threat, sentiment: a.sentimentScore, stance: rule?.stance ?? null, summary: a.summary, url: a.url, penLine: penLine.replace(/^\n/, "") || null });
+    const emailHtml = buildAlertEmailHtml({ title: a.title, domain: a.domain, threat, sentiment: a.sentimentScore, stance: rule?.stance ?? null, summary: a.summary, url: a.url, penLine: penLine.replace(/^\n/, "") || null, spreadLine: spread.join("，") || null });
+    // A medium post lifted by its reach is a high alert; the subject must say so.
+    const level = severity === "medium" || threat === "高" ? `威胁${threat}` : `预警${SEVERITY_LABEL[severity] || severity}`;
     const [telegramResult, emailResult] = await Promise.allSettled([
       (await monitorTelegramEnabled()) ? dispatchNotification({ messageType: "alert", alertId, severity, title: notifyTitle, content, dedupKey }) : NOT_SENT,
-      sendEmailAlert(`【负面舆情·威胁${threat}】${a.title.slice(0, 50)}`, emailHtml),
+      sendEmailAlert(`【负面舆情·${level}】${a.title.slice(0, 50)}`, emailHtml),
     ]);
     if (telegramResult.status === "rejected") {
       log.warn(`High-threat notify failed: ${telegramResult.reason}`);

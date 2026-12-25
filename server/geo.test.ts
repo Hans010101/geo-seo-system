@@ -390,6 +390,47 @@ describe("GEO Platform API", () => {
         vi.restoreAllMocks();
       }
     });
+
+    it("asks the upgraded models with web search and records the charged cost", async () => {
+      const caller = appRouter.createCaller(createDeveloperContext("hans.pan007@gmail.com"));
+      vi.spyOn(db, "getBatchProgress").mockResolvedValue({ total: 1, completed: 0, failed: 0, pending: 1 } as any);
+      vi.spyOn(claims, "claimClient").mockResolvedValue({} as any);
+      vi.spyOn(claims, "expireExhaustedRows").mockResolvedValue(0);
+      vi.spyOn(claims, "claimPendingRows")
+        .mockResolvedValueOnce([{ id: 9, questionId: "Q1", platform: "minimax", attempts: 1 }])
+        .mockResolvedValue([]);
+      vi.spyOn(db, "getQuestionById").mockResolvedValue({ questionId: "Q1", text: "Test", language: "zh-CN" } as any);
+      vi.spyOn(db, "getPlatformConfig").mockResolvedValue(undefined as any);
+      vi.spyOn(db, "getSysConfig").mockResolvedValue("openrouter" as any);
+      const key = { apiKey: "sk-team", baseUrl: "https://openrouter.ai/api/v1", name: "公用" };
+      vi.spyOn(db, "listGlobalApiKeys").mockResolvedValue([{ id: 7, ...key, isActive: true, sortOrder: 0 }] as any);
+      vi.spyOn(orAccounts, "accountsForModel").mockResolvedValue([{ keyId: 7, ...key, role: "primary" }]);
+      const update = vi.spyOn(db, "updateCollection").mockResolvedValue(undefined);
+      const bodies: any[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url: any, init: any) => {
+        if (!String(url).endsWith("/chat/completions")) throw new Error("unexpected request");
+        bodies.push(JSON.parse(init.body));
+        const lost = bodies.length === 1; // first answer lost to reasoning, then a good one
+        return new Response(JSON.stringify({
+          model: "minimax/minimax-m4",
+          choices: [{ message: { content: lost ? "" : "answer" }, finish_reason: lost ? "length" : "stop" }],
+          usage: { prompt_tokens: 10, completion_tokens: 20, cost: 0.0249 },
+        }), { status: 200 });
+      });
+      try {
+        await caller.collections.executeNextBatch({ batchId: "b" });
+        expect(bodies).toHaveLength(2);
+        for (const body of bodies) {
+          expect(body).toMatchObject({
+            model: "minimax/minimax-m4", max_tokens: 9_000, reasoning: { effort: "low" },
+            plugins: [{ id: "web", engine: "exa", max_results: 5 }],
+          });
+        }
+        expect(update.mock.calls[0]).toEqual([9, expect.objectContaining({ status: "success", modelVersion: "minimax/minimax-m4", costUsd: "0.0249" })]);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
   });
 
   // ==================== URL Match Rules Tests ====================

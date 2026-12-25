@@ -63,6 +63,11 @@ describe("merging alerts", () => {
     expect(push.sendEmailAlert).toHaveBeenCalledTimes(1);
   });
 
+  it("names the raised level in the subject when reach made a medium post serious", async () => {
+    await dispatchHighThreatAlert({ ...alert("medium"), spread: { authorFollowers: 593_000 } as any }, { deliveryEnabledOverride: true, pushMinSeverity: "high" });
+    expect(push.sendEmailAlert.mock.calls[0][0]).toContain("【负面舆情·预警高】");
+  });
+
   it("opens an event for the first post, and when the lookup fails", async () => {
     dbMocks.listOpenAlertEvents.mockResolvedValue([]);
     await dispatchHighThreatAlert(alert("medium"), { deliveryEnabledOverride: true });

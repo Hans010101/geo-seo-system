@@ -16,6 +16,12 @@ export const OPENROUTER_PRICING: Record<string, Pricing> = {
   "minimax/minimax-m2.5":                { input: 0.00000027,   output: 0.00000108 },
   "qwen/qwen3.7-plus":                   { input: 0.00000032,   output: 0.00000128 },
   "z-ai/glm-5.2":                        { input: 0.000000966,  output: 0.000003036 },
+  // 2026-12-25 list prices; these run with web search and are billed from usage.cost (see WEB_SEARCH_PLATFORMS).
+  "moonshotai/kimi-k3.1-pro":            { input: 0.000002,     output: 0.00001 },
+  "deepseek/deepseek-v4.1-flash-1214":   { input: 0.00000015,   output: 0.0000006 },
+  "minimax/minimax-m4":                  { input: 0.0000008,    output: 0.0000031 },
+  "qwen/qwen4-max":                      { input: 0.000001425,  output: 0.000004275 },
+  "z-ai/glm-5.4":                        { input: 0.0000014,    output: 0.0000044 },
   "x-ai/grok-4.6":                       { input: 0.000002,     output: 0.000006 },
   "baidu/ernie-5.5-flash-preview":       { input: 0.00000028,   output: 0.00000113 },
   "tencent/hy4":                         { input: 0.000000417,  output: 0.0000012505 },

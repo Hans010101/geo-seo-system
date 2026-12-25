@@ -29,10 +29,22 @@ export async function setEmailAlertConfig(p: { apiKey?: string; from?: string; r
 }
 
 // Thin sender: one Resend POST, locked recipient, never throws, silent-degrades when unconfigured.
-export async function sendEmailAlert(subject: string, html: string, text?: string): Promise<{ sent: boolean; error?: string }> {
+// The ingest Worker (geo-agent-reach-pilot) holds no Resend key: until 2026-12-25 the high alerts of every
+// Mac-collected platform were silently dropped here. Without a key the mail goes to the Cron Worker through
+// the shared queue; `relay: false` marks that second leg, so a missing key there cannot loop.
+type RelayQueue = { send(body: { kind: "alert_email"; subject: string; html: string; text?: string }): Promise<unknown> };
+
+export async function sendEmailAlert(
+  subject: string, html: string, text?: string, options?: { relay?: boolean },
+): Promise<{ sent: boolean; queued?: boolean; error?: string }> {
   try {
     // Config load is INSIDE the try — getSysConfig hits the DB and can reject; the sender must never throw.
     const { apiKey, from, recipient } = await getEmailAlertConfig();
+    const queue = getCloudflareEnv().MONITOR_QUEUE as RelayQueue | undefined;
+    if (!apiKey && queue && options?.relay !== false) {
+      await queue.send({ kind: "alert_email", subject, html, ...(text ? { text } : {}) });
+      return { sent: false, queued: true };
+    }
     if (!apiKey || !recipient) {
       log.warn(`email alert skipped: ${!apiKey ? "Resend key 未配置" : "收件邮箱未配置"}`); // 静默降级,不报错不阻塞
       return { sent: false, error: !apiKey ? "Resend 未配置" : "收件邮箱未配置" };
@@ -112,6 +124,8 @@ const THREAT_COLOR: Record<string, string> = { 高: "#dc2626", 中: "#f59e0b", �
 // Thin HTML template — table layout + inline CSS for mail-client compatibility (no template engine).
 export function buildAlertEmailHtml(a: {
   title: string; domain: string | null; threat: string; sentiment: number | null; stance?: string | null; summary: string | null; url: string; penLine?: string | null;
+  /** Why the alert ranks above the post's own threat level, e.g. "作者粉丝 59.3万". */
+  spreadLine?: string | null;
 }): string {
   const tc = THREAT_COLOR[a.threat] || "#6b7280";
   const row = (label: string, value: string) =>
@@ -129,6 +143,7 @@ export function buildAlertEmailHtml(a: {
         ${row("情感", a.sentiment != null ? `${a.sentiment}/5` : "—")}
         ${a.summary ? row("摘要", esc(a.summary).slice(0, 500)) : ""}
         ${a.penLine ? row("GEO穿透", esc(a.penLine)) : ""}
+        ${a.spreadLine ? row("扩散", esc(a.spreadLine)) : ""}
       </table>
     </td></tr>
     <tr><td style="padding:12px 24px 24px">
