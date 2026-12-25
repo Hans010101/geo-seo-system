@@ -410,11 +410,19 @@ def sort_xhs_newest(page):
     try:
         page.locator("div.filter").first.hover(timeout=5000)
         page.wait_for_timeout(1200)
-        page.get_by_text("最新", exact=True).filter(visible=True).first.click(timeout=5000)
+        # The panel's own "最新" comes after a covered copy of the tag, which cannot be clicked.
+        page.get_by_text("最新", exact=True).filter(visible=True).last.click(timeout=5000)
         page.wait_for_timeout(3500)
         return True
     except Exception:
         return False
+
+
+def xhs_newest_first(posts):
+    """Whether results look sorted by time; a note id starts with its creation second in hex."""
+    times = [int(p["noteId"][:8], 16) for p in posts]
+    pairs = list(zip(times, times[1:]))
+    return len(pairs) < 5 or sum(a >= b for a, b in pairs) >= 0.8 * len(pairs)
 
 
 # The search page keeps its results in the Vue store (camelCase); read it after sorting.
@@ -439,8 +447,18 @@ def search_xhs(page, keyword):
             raise NeedsUser("小红书要求安全验证，稍后再试或手动打开一次")
         if xhs_guest_flag(me) is True or "login" in page.url:
             raise NeedsUser("小红书未登录，需要运行 collector.py login xiaohongshu 扫码")
-        sort_xhs_newest(page)
-        return xhs_posts([{"data": {"items": page.evaluate(XHS_FEEDS_JS)}}])
+        # Each list has recent notes the other lacks (the newest-first one lags by hours), so take both.
+        page.mouse.wheel(0, 2500)
+        page.wait_for_timeout(2500)
+        default = {"data": {"items": page.evaluate(XHS_FEEDS_JS)}}
+        page.mouse.wheel(0, -6000)
+        page.wait_for_timeout(800)
+        newest = {"data": {"items": page.evaluate(XHS_FEEDS_JS)}} if sort_xhs_newest(page) else {}
+        if not xhs_newest_first(xhs_posts([newest])):
+            newest = {}
+        if not newest:
+            log("xhs_sort_failed", keyword=keyword)  # the site changed its filter panel?
+        return xhs_posts([newest, default])
     finally:
         stop_me()
 

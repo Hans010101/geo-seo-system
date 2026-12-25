@@ -87,6 +87,13 @@ def test_xhs_body_failure_keeps_the_title_and_a_block_stops():
         assert len(calls) == 1
 
 
+def test_xhs_newest_first():
+    notes = lambda *seconds: [{"noteId": f"{0x6b2c0000 + s:08x}" + "0" * 16} for s in seconds]
+    assert c.xhs_newest_first(notes(90, 80, 70, 71, 60, 50, 40))
+    assert not c.xhs_newest_first(notes(90, 10, 50, 5, 60, 1, 80))
+    assert c.xhs_newest_first([])
+
+
 def test_xhs_blocked_pages():
     site = "https://www.xiaohongshu.com"
     assert "安全验证" in c.xhs_blocked(site + "/website-login/captcha?x=1")
