@@ -57,6 +57,52 @@ def test_bilibili_posts():
                       "text": "UP主 某UP：如何评价孙宇晨", "publishedAt": 1794135959000, "metrics": {"authorName": "某UP"}}]
 
 
+def xhs_note(title, token="t"):
+    return {"noteId": "a" * 24, "token": token, "title": title, "text": f"@u：{title}"}
+
+
+def test_xhs_bodies_are_limited_to_related_notes():
+    posts = [xhs_note("孙哥烧烤开业"), xhs_note("孙宇晨预言", token="")] + [xhs_note(f"孙宇晨 {i}") for i in range(7)]
+    stats, waits = {}, []
+    c.add_xhs_bodies(posts, stats, lambda *_: "正文", pause=waits.append)
+    assert stats == {"bodyTried": 5, "bodies": 5} and len(waits) == 5 and min(waits) >= 4
+    assert [p["text"].endswith("\n正文") for p in posts] == [False, False] + [True] * 5 + [False] * 2
+
+
+def test_xhs_body_failure_keeps_the_title_and_a_block_stops():
+    def flaky(note_id, token):
+        raise TimeoutError("slow")
+    post, stats = xhs_note("波场"), {}
+    c.add_xhs_bodies([post], stats, flaky, pause=lambda _: None)
+    assert post["text"] == "@u：波场" and stats["bodyErrors"] == ["slow"]
+
+    calls = []
+    def blocked(note_id, token):
+        calls.append(note_id)
+        raise c.NeedsUser("blocked")
+    try:
+        c.add_xhs_bodies([xhs_note("波场"), xhs_note("波场")], {}, blocked, pause=lambda _: None)
+        assert False
+    except c.NeedsUser:
+        assert len(calls) == 1
+
+
+def test_xhs_newest_first():
+    notes = lambda *seconds: [{"noteId": f"{0x6b2c0000 + s:08x}" + "0" * 16} for s in seconds]
+    assert c.xhs_newest_first(notes(90, 80, 70, 71, 60, 50, 40))
+    assert not c.xhs_newest_first(notes(90, 10, 50, 5, 60, 1, 80))
+    assert c.xhs_newest_first([])
+
+
+def test_xhs_blocked_pages():
+    site = "https://www.xiaohongshu.com"
+    assert "安全验证" in c.xhs_blocked(site + "/website-login/captcha?x=1")
+    assert "未登录" in c.xhs_blocked(site + "/website-login/error?redirectPath=/website-login/captcha")
+    assert "限制" in c.xhs_blocked(site + "/explore/x", "检测到异常访问,为保障账号安全本次访问已被限制")
+    assert c.xhs_blocked(site + "/404", "当前笔记暂时无法浏览") is None
+    assert c.xhs_desc("看法#孙宇晨[话题]# #波场[话题]#") == "看法#孙宇晨  #波场"
+
+
 def test_xhs_times_and_posts():
     assert c.xhs_time("3小时前", NOW) == ms(NOW - dt.timedelta(hours=3))
     assert c.xhs_time("昨天 21:05", NOW) == ms(dt.datetime(2026, 11, 7, 21, 5, tzinfo=c.BJ))
@@ -71,7 +117,7 @@ def test_xhs_times_and_posts():
     posts = c.xhs_posts([payload], NOW)
     assert posts == [{"url": "https://www.xiaohongshu.com/explore/6720a1b2000000001b012345", "title": "孙宇晨又上热搜",
                       "text": "@小红：孙宇晨又上热搜", "publishedAt": ms(NOW - dt.timedelta(minutes=5)),
-                      "metrics": {"authorName": "小红"}}]
+                      "metrics": {"authorName": "小红"}, "noteId": "6720a1b2000000001b012345", "token": ""}]
     assert c.xhs_guest_flag([{"data": {"guest": False}}]) is False
     assert c.xhs_guest_flag([]) is None
 
