@@ -50,7 +50,8 @@ export type FedSnapshot = {
 const bjDay = (ms: number) => new Date(ms + 8 * HOUR).toISOString().slice(0, 10);
 
 // ------------------------------------------------------------------ 宏观仪表
-export async function getMacroDashboard(now = Date.now()) {
+/** Macro prices, fear & greed and the Fed snapshot, without the news list. */
+export async function getMacroNumbers(now = Date.now()) {
   const client = await d1();
   const symbols = ["BTC", ...MACRO_SERIES.map(m => m.symbol)];
   const rows = await client.prepare(`SELECT symbol, ts, price FROM marketPrices WHERE ts >= ? AND symbol IN (${symbols.map(() => "?").join(",")}) ORDER BY ts`)
@@ -79,8 +80,13 @@ export async function getMacroDashboard(now = Date.now()) {
   let fed: FedSnapshot | null = null;
   try { fed = JSON.parse((await getSysConfig("industry_snapshot_fed")) || "null"); } catch { fed = null; }
   if (fed) fed = { ...fed, events: fed.events.map(e => ({ ...e, outcomes: e.outcomes.map(o => ({ ...o, label: fedLabel(o.label) })) })) };
+  return { macro, fng: fng.results, fed };
+}
+
+export async function getMacroDashboard(now = Date.now()) {
+  const numbers = await getMacroNumbers(now);
   const news = await listIndustry({ days: 7, category: "macro", minImportance: 3, limit: 12 }, now);
-  return { macro, fng: fng.results, fed, news: news.items };
+  return { ...numbers, news: news.items };
 }
 
 // ------------------------------------------------------------------ 竞品看板
