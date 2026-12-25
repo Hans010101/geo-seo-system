@@ -53,6 +53,9 @@ KEYWORDS = ("孙宇晨", "波场", "TRON", "Justin Sun", "孙哥", "孙割", "�
 TIEBA_KEYWORDS = ("孙宇晨", "波场", "孙割", "孙宇晨 HTX")
 BILI_KEYWORDS = tuple(k for k in KEYWORDS if k != "TRON")  # on Bilibili "TRON" is mostly e-tron/M-Tron noise
 XHS_KEYWORDS = ("孙宇晨", "波场", "孙哥", "孙割", "Justin Sun")  # fewer searches on the strictest site
+XHS_BODIES_PER_RUN = 5  # note pages opened per round; searches only return titles
+XHS_BODY_TERMS = ("孙宇晨", "波场", "孙割", "Justin Sun", "TRON")  # "孙哥" alone is mostly someone else
+XHS_BODY_PAUSE_MS = 24 * 3600_000  # after a security check, titles only for a day
 WINDOW_MS = 48 * 3600_000
 WEIBO_MAX_PAGES = 4  # newest-first pages per keyword; enough to cover the 21:00→03:00→09:00 gaps
 BILI_MAX_PAGES = 2
@@ -375,6 +378,7 @@ def xhs_posts(payloads, now=None):
                 "publishedAt": xhs_time(corner, now) if corner else (int(card["time"]) if str(card.get("time") or "").isdigit() else None),
                 "metrics": metrics_of(authorName=user, likeCount=interact.get("liked_count"),
                                       commentCount=interact.get("comment_count"), shareCount=interact.get("shared_count")),
+                "noteId": note_id, "token": str(item.get("xsec_token") or ""),  # only for opening the note; never sent
             })
     return posts
 
@@ -419,7 +423,7 @@ XHS_FEEDS_JS = """() => { const s = window.__INITIAL_STATE__ && window.__INITIAL
   if (!Array.isArray(arr)) return [];
   return arr.map(x => { const n = x.noteCard || x.note_card || {}; const u = n.user || {};
     const i = n.interactInfo || n.interact_info || {};
-    return { id: x.id, note_card: { display_title: n.displayTitle || n.display_title || '', desc: n.desc || '',
+    return { id: x.id, xsec_token: x.xsecToken || x.xsec_token || '', note_card: { display_title: n.displayTitle || n.display_title || '', desc: n.desc || '',
       user: { nickname: u.nickname || u.nickName || u.nick_name || '' },
       interact_info: { liked_count: i.likedCount || i.liked_count || '', comment_count: i.commentCount || i.comment_count || '',
                        shared_count: i.sharedCount || i.shared_count || '' },
@@ -439,6 +443,64 @@ def search_xhs(page, keyword):
         return xhs_posts([{"data": {"items": page.evaluate(XHS_FEEDS_JS)}}])
     finally:
         stop_me()
+
+
+def xhs_desc(text):
+    """Note body without the topic markers (#孙宇晨[话题]# → #孙宇晨)."""
+    return re.sub(r"\[话题\]#?", " ", strip_html(text)).strip()
+
+
+def xhs_blocked(url, text=""):
+    """Why Xiaohongshu refused the page, or None. Judged by path: login URLs carry captcha in their query."""
+    path = urllib.parse.urlparse(url).path
+    if path.startswith("/website-login/captcha"):
+        return "小红书要求安全验证，稍后再试或手动打开一次"
+    if path.startswith("/website-login"):
+        return "小红书未登录，需要运行 collector.py login xiaohongshu 扫码"
+    if re.search(r"异常访问|安全限制|访问频繁|安全验证", text or ""):
+        return "小红书限制了访问，暂停抓正文"
+    return None
+
+
+XHS_NOTE_JS = """id => { const s = window.__INITIAL_STATE__ && window.__INITIAL_STATE__.note;
+  const m = s && s.noteDetailMap; const map = m && (m._value || m.value || m._rawValue || m);
+  const n = map && map[id] && map[id].note; return n && n.noteId ? (n.desc || '') : null; }"""
+
+
+def xhs_note_body(page, note_id, token):
+    """The note's own text, or None when the note is gone. Raises NeedsUser when the site blocks us."""
+    page.goto(f"{XHS_HOME}/{note_id}?" + urllib.parse.urlencode({"xsec_token": token, "xsec_source": "pc_search"}),
+              wait_until="domcontentloaded", timeout=30_000)
+    page.wait_for_timeout(random.randint(3000, 5000))
+    reason = xhs_blocked(page.url)
+    desc = None if reason else page.evaluate(XHS_NOTE_JS, note_id)
+    if desc is None:
+        reason = reason or xhs_blocked(page.url, page.evaluate("() => document.body ? document.body.innerText.slice(0, 2000) : ''"))
+        if reason:
+            raise NeedsUser(reason)
+        return None
+    return xhs_desc(desc)
+
+
+def add_xhs_bodies(posts, stats, fetch, pause=time.sleep):
+    """Open a few related new notes and append their text; the title alone is kept when that fails."""
+    for post in posts:
+        if stats.get("bodyTried", 0) >= XHS_BODIES_PER_RUN:
+            return
+        if not post.get("token") or not any(mentions(term, post["title"]) for term in XHS_BODY_TERMS):
+            continue
+        pause(random.uniform(4, 8))
+        stats["bodyTried"] = stats.get("bodyTried", 0) + 1
+        try:
+            body = fetch(post["noteId"], post["token"])
+        except NeedsUser:
+            raise
+        except Exception as error:
+            stats.setdefault("bodyErrors", []).append(str(error)[:120])
+            continue
+        if body and body not in post["text"]:
+            post["text"] += "\n" + body
+            stats["bodies"] = stats.get("bodies", 0) + 1
 
 
 # ---------------------------------------------------------------- Tieba
@@ -908,10 +970,18 @@ def post_json(cfg, path, body):
         return 0, {"error": str(error)[:160]}
 
 
+def url_key(post):
+    return hashlib.sha256(post["url"].encode()).hexdigest()
+
+
+def was_sent(db, post):
+    return db.execute("SELECT 1 FROM sent WHERE urlHash = ?", (url_key(post),)).fetchone() is not None
+
+
 def deliver(cfg, db, platform, posts, stats):
     for post in posts:
-        key = hashlib.sha256(post["url"].encode()).hexdigest()
-        if db.execute("SELECT 1 FROM sent WHERE urlHash = ?", (key,)).fetchone():
+        key = url_key(post)
+        if was_sent(db, post):
             continue
         status, body = post_json(cfg, "/ingest", {
             "channel": platform, "url": post["url"], "title": post["title"][:500], "text": post["text"][:12_000],
@@ -1011,11 +1081,23 @@ def run(args):
                 fresh = [p for p in posts if p["publishedAt"] and started - WINDOW_MS + 3600_000 <= p["publishedAt"] <= started + 3600_000
                          and mentions(keyword, p["title"] + " " + p["text"])]
                 stats["fresh"] += len(fresh)
+                blocked = None
+                if (platform == "xiaohongshu" and not stats["capped"] and not stats.get("offline")
+                        and started >= int(state.get("xhsBodyPausedUntil") or 0)):
+                    try:
+                        add_xhs_bodies([p for p in fresh if not was_sent(db, p)], stats,
+                                       lambda note_id, token: xhs_note_body(page, note_id, token))
+                    except NeedsUser as reason:
+                        blocked = str(reason)
+                        stats["errors"].append(blocked)
+                        state["xhsBodyPausedUntil"] = started + XHS_BODY_PAUSE_MS
                 if args.dry_run:
                     stats.setdefault("samples", []).extend(
                         f"{dt.datetime.fromtimestamp(p['publishedAt'] / 1000, BJ):%m-%d %H:%M} {p['title'][:30]}" for p in fresh[:2])
                 elif not stats["capped"] and not stats.get("offline"):
                     deliver(cfg, db, platform, fresh, stats)
+                if blocked:
+                    break  # titles found so far are stored; leave the site alone until the next round
                 time.sleep(random.uniform(3, 7))
             report[platform] = {"discovered": stats["found"], **({"error": stats["errors"][0]} if stats["errors"] else {})}
             if platform in since and stats["found"] > 0 and not stats.get("offline") and not stats.get("unsent") and not args.dry_run:
