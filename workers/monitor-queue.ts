@@ -262,6 +262,14 @@ type BriefSendTask = {
   scheduledTime: number;
 };
 
+/** An alert mail handed over by the ingest Worker, which has no mail key. The recipient is always our own config. */
+type AlertEmailTask = {
+  kind: "alert_email";
+  subject: string;
+  html: string;
+  text?: string;
+};
+
 /** Checks sysConfigs daily_brief_request on every firing (one-off briefs without an admin login). */
 type BriefRequestTask = {
   kind: "brief_request";
@@ -347,6 +355,7 @@ export type QueueTask =
   | BriefCatchUpTask
   | BriefSendTask
   | BriefRequestTask
+  | AlertEmailTask
   | IndustryTriageTask
   | IndustryWeeklyTask
   | FreshnessAuditTask
@@ -2972,6 +2981,12 @@ async function processTask(task: QueueTask, env: QueueEnv): Promise<void> {
   if (task.kind === "openrouter_preflight") return runOpenRouterPreflight(task, env);
   if (task.kind === "browser_shadow") return browserShadow(task, env);
   if (task.kind === "post_cycle") return postCycle(task, env);
+  if (task.kind === "alert_email") {
+    const result = await sendEmailAlert(task.subject, task.html, task.text, { relay: false });
+    // Thrown so the queue retries; the Resend idempotency key keeps a retry from arriving twice.
+    if (!result.sent) throw new Error(`alert email not sent: ${result.error || "unknown"}`);
+    return;
+  }
   if (task.kind === "brief_request") {
     const brief = await runRequestedBrief();
     if (brief) console.log(JSON.stringify({ event: "daily_brief.requested", id: brief.id, emailed: brief.emailed, emailError: brief.emailError }));

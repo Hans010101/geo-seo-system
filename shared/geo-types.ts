@@ -70,12 +70,12 @@ export const PLATFORM_OPENROUTER_MODELS: Record<Platform, string> = {
   // 2026-11-12: seed-2-1-turbo spends the whole output on reasoning (empty answers) and ignores
   // reasoning effort; seed-2.0-lite supports reasoning_effort.
   doubao: "bytedance-seed/seed-2.0-lite",
-  kimi: "moonshotai/kimi-k2.6",
+  kimi: "moonshotai/kimi-k3.1-pro",
   // Flash matches the public Instant experience; Pro is intentionally excluded.
-  deepseek: "deepseek/deepseek-v4-flash-0731",
-  minimax: "minimax/minimax-m2.5",
-  tongyi: "qwen/qwen3.7-plus",
-  zhipu: "z-ai/glm-5.2",
+  deepseek: "deepseek/deepseek-v4.1-flash-1214",
+  minimax: "minimax/minimax-m4",
+  tongyi: "qwen/qwen4-max",
+  zhipu: "z-ai/glm-5.4",
   grok: "x-ai/grok-4.6",
   // Tencent Yuanbao (腾讯元宝) answers with Hunyuan by default; HY4 is the current Hunyuan flagship on OpenRouter.
   yuanbao: "tencent/hy4",

@@ -21,6 +21,7 @@ describe("retryFailedAnalyses", () => {
     expect(await retryFailedAnalyses({ deliveryEnabledOverride: true })).toEqual({ attempted: 3, analyzed: 2, alerts: 1 });
     expect(m.update.mock.calls.map(([id]) => id)).toEqual([1, 3]);
     expect(m.dispatch).toHaveBeenCalledTimes(1);
+    expect(m.dispatch.mock.calls[0][1]).toEqual({ deliveryEnabledOverride: true, pushMinSeverity: "high" });
   });
 
   it("keeps the founder's off-topic posts visible", async () => {

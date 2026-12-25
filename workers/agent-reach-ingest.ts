@@ -38,8 +38,6 @@ const LOCAL_ONLY = new Set(["weibo", "tieba", "bilibili"]);
 const LOCAL_BROWSER = new Set([...LOCAL_ONLY, "xiaohongshu"]);
 /** Heartbeat names: local platforms plus the two vendor systems read through the Mac browser. */
 const REPORT_SOURCES = new Set([...LOCAL_BROWSER, "percent", "genoptima", "market", "industry"]);
-/** Gossip-heavy local platforms whose medium alerts stay in the alert center (user choice 11-08). */
-const PUSH_HIGH_ONLY = new Set(["weibo", "tieba"]);
 export const LOCAL_HEALTH_KEY = "cf_local_source_health";
 
 export function dailyCap(platform: string): number {
@@ -350,8 +348,8 @@ export default {
         runMonitorCycle({
           importPosts: [post],
           maxArticles: 1,
-          // Weibo/Tieba and 百分点's bulk sensitive feed are noisy: medium alerts stay in the alert center.
-          ...(PUSH_HIGH_ONLY.has(post.sourcePlatform) || post.sourceName === "percent" ? { alertPushMinSeverity: "high" as const } : {}),
+          // ~240 medium alerts a week arrive here: they stay in the alert center, high and critical are mailed.
+          alertPushMinSeverity: "high",
         })));
       if (result.failed) throw new Error("Pipeline item failed before it was stored");
       const status = result.analysisFailed ? "failed" : result.inserted ? "inserted" : "filtered_or_duplicate";
