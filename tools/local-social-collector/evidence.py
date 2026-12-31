@@ -51,6 +51,8 @@ SELECTORS = {
     "微信公众号": "#js_article, #img-content",
     "知乎": ".QuestionAnswer-content, .Post-Main, article",
 }
+TEXT_PLATFORMS = ("微博", "头条")  # whose posts can be complained about: the review reads the whole post
+MAX_TEXT = 3000
 # Login prompts and QR codes float over the post; a floating element that holds the post itself stays.
 HIDE_FLOATING = """() => { const all = document.body.innerText.length || 1; document.querySelectorAll('body *').forEach(e => {
   const s = getComputedStyle(e); const floats = s.position === 'fixed' || (s.position === 'absolute' && Number(s.zIndex) >= 999);
@@ -99,8 +101,18 @@ def judge(platform, http, final_url, title, text, post_id=None):
     return "ok"
 
 
+def post_text(page, platform):
+    """The post's own words, without the comments and recommendations around it."""
+    if platform not in TEXT_PLATFORMS:
+        return ""
+    body = page.locator(SELECTORS[platform]).first.inner_text()
+    title = re.sub(r"\s*[-_|]\s*今日头条$", "", page.title()).strip() if platform == "头条" else ""
+    text = body if not title or title[:20] in body else f"{title}\n{body}"
+    return re.sub(r"\s*\n\s*", "\n", re.sub(r"[ \t\u200b]+", " ", text)).strip()[:MAX_TEXT]
+
+
 def capture(page, url, platform, want_shot):
-    """Returns (status, jpeg bytes or None, note)."""
+    """Returns (status, jpeg bytes or None, note, the post's text)."""
     target = page_url(url, platform)
     response = page.goto(target, wait_until="domcontentloaded", timeout=30_000)
     selector = SELECTORS.get(platform)
@@ -124,8 +136,9 @@ def capture(page, url, platform, want_shot):
         status = "error"  # loaded, but the post is not on it
     if status == "ok" and platform == "抖音" and "发布时间" not in text:
         status = "error"
+    note, words = text[:80].replace("\n", " "), post_text(page, platform) if status == "ok" else ""
     if status not in ("ok", "gone") or not want_shot:
-        return status, None, text[:80].replace("\n", " ")
+        return status, None, note, words
     page.evaluate(HIDE_FLOATING)
     page.evaluate("""async () => { await Promise.race([Promise.all([...document.images].map(i => i.complete ||
       new Promise(r => { i.onload = i.onerror = r; }))), new Promise(r => setTimeout(r, 4000))]); }""")
@@ -139,8 +152,8 @@ def capture(page, url, platform, want_shot):
         options = {"type": "jpeg", "quality": quality}
         image = page.screenshot(full_page=True, clip=clip, **options) if clip else page.screenshot(**options)
         if len(image) <= MAX_BYTES:
-            return status, image, text[:80].replace("\n", " ")
-    return "error", None, "截图过大"
+            return status, image, note, words
+    return "error", None, "截图过大", words
 
 
 class Browser:
@@ -156,7 +169,7 @@ class Browser:
         try:
             return capture(context.new_page(), url, platform, want_shot)
         except Exception as error:
-            return "error", None, str(error)[:120]
+            return "error", None, str(error)[:120], ""
         finally:
             context.close()
 
@@ -207,7 +220,7 @@ def run(args):
         return 1
     tasks = interleave(body["tasks"])
     deadline = time.time() + args.minutes * 60
-    counts, walls, unsent, shots = {}, {}, 0, 0
+    counts, walls, unsent, shots, texts = {}, {}, 0, 0, 0
     with sync_playwright() as playwright:
         browser = Browser(playwright)
         for task in tasks:
@@ -216,7 +229,7 @@ def run(args):
                 break
             if walls.get(platform, 0) >= STOP_AFTER_WALLS:
                 continue
-            state, image, note = browser.check(task["url"], platform, task["shot"])
+            state, image, note, words = browser.check(task["url"], platform, task["shot"])
             walls[platform] = walls.get(platform, 0) + 1 if state == "wall" else 0
             http, answer = send(cfg, task["url"], state, image)
             if http != 200:
@@ -224,6 +237,13 @@ def run(args):
                 log("result_failed", http=http, error=answer.get("error"))
                 if unsent >= 5:
                     break
+            elif task.get("text") and state not in ("gone", "missing"):
+                # Sent also when empty: the server then knows it was tried.
+                http, answer = request(cfg, "/special/text", {"Content-Type": "application/json"},
+                                       json.dumps({"url": task["url"], "text": words}, ensure_ascii=False).encode())
+                texts += bool(words) and http == 200
+                if http != 200:
+                    log("text_failed", http=http, error=answer.get("error"))
             counts[state] = counts.get(state, 0) + 1
             shots += bool(image) and http == 200
             if state in ("gone", "missing", "wall"):
@@ -233,16 +253,16 @@ def run(args):
     done = sum(counts.values())
     request(cfg, "/report", {"Content-Type": "application/json"}, json.dumps({"platforms": {"special": {
         "discovered": done, **({"error": f"取证结果上传失败 {unsent} 条"} if unsent else {})}}}).encode())
-    log("done", tasks=len(tasks), checked=done, shots=shots, unsent=unsent, **counts)
+    log("done", tasks=len(tasks), checked=done, shots=shots, texts=texts, unsent=unsent, **counts)
     return 0
 
 
 def try_one(args):
     with sync_playwright() as playwright:
-        state, image, note = Browser(playwright).check(args.url, args.platform, True)
+        state, image, note, words = Browser(playwright).check(args.url, args.platform, True)
     if image:
         Path(args.out).write_bytes(image)
-    log("try", state=state, bytes=len(image or b""), note=note)
+    log("try", state=state, bytes=len(image or b""), note=note, text=words)
     return 0
 
 

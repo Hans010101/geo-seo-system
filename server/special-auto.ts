@@ -258,7 +258,9 @@ export const MAX_SHOT_TRIES = 3;
 const RECENT_CHECK_MS = 20 * 3_600_000;
 const OLD_CHECK_MS = 7 * DAY;
 
-export type SpecialTask = { url: string; platform: string; shot: boolean };
+export type SpecialTask = { url: string; platform: string; shot: boolean; /** Also send the post's full text. */ text?: boolean };
+const TEXT_PLATFORMS = "'微博', '头条'";
+const MAX_TEXT_TRIES = 3;
 
 /** New posts to photograph first, then the links that have waited longest for a check (still without a picture: try again). */
 export async function listSpecialTasks(client: SpecialD1, limit: number, now = Date.now()): Promise<SpecialTask[]> {
@@ -267,7 +269,18 @@ export async function listSpecialTasks(client: SpecialD1, limit: number, now = D
   const shots = await client.prepare(`SELECT e.url, MIN(e.platform) platform ${base} AND e.evidenced = 0 AND COALESCE(e.shotTries, 0) < ?
       AND COALESCE(e.checkedAt, 0) < ? GROUP BY e.url ORDER BY MAX(COALESCE(e.publishedAt, 0)) DESC LIMIT ?`)
     .bind(MAX_SHOT_TRIES, now - 3_600_000, limit).all<{ url: string; platform: string }>();
-  const tasks: SpecialTask[] = shots.results.map(r => ({ url: r.url, platform: r.platform, shot: true }));
+  // 微博/头条 posts whose full text the complaint review still needs.
+  const [posts, read] = await Promise.all([
+    client.prepare(`SELECT e.url, MIN(e.platform) platform, MAX(e.evidenced) evidenced ${base} AND e.platform IN (${TEXT_PLATFORMS}) GROUP BY e.url ORDER BY MAX(COALESCE(e.publishedAt, 0)) DESC`)
+      .all<{ url: string; platform: string; evidenced: number }>(),
+    client.prepare(`SELECT postKey FROM specialPostTexts WHERE text != '' OR tries >= ? OR readAt > ?`).bind(MAX_TEXT_TRIES, now - 3_600_000).all<{ postKey: string }>(),
+  ]);
+  const done = new Set(read.results.map(r => r.postKey));
+  const unread = posts.results.filter(p => !done.has(postKey(p.url)!) && done.add(postKey(p.url)!));
+  const wanted = new Set(unread.map(p => p.url));
+  const tasks: SpecialTask[] = shots.results.map(r => ({ url: r.url, platform: r.platform, shot: true, ...(wanted.has(r.url) ? { text: true } : {}) }));
+  const listed = new Set(tasks.map(t => t.url));
+  for (const p of unread) if (tasks.length < limit && !listed.has(p.url)) tasks.push({ url: p.url, platform: p.platform, shot: !p.evidenced, text: true });
   if (tasks.length < limit) {
     const checks = await client.prepare(`SELECT e.url, MIN(e.platform) platform, MAX(e.evidenced) evidenced ${base} AND (e.evidenced = 1 OR COALESCE(e.shotTries, 0) >= ?)
         AND COALESCE(e.checkedAt, 0) < CASE WHEN e.publishedAt >= ? THEN ? ELSE ? END

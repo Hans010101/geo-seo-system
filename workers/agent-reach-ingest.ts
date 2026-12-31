@@ -13,7 +13,7 @@ import { parseIndustryMetrics, parseIndustrySnapshot } from "../server/industry-
 import { storeIndustryItems, type D1Like as IndustryD1 } from "../server/industry";
 import { listSpecialTasks, parseSpecialResult, saveSpecialResult, SHOT_NAME, shotFile, type SpecialD1 } from "../server/special-auto";
 import { ledgerEntries, ledgerTopics, parseDriveLinks, saveDriveLinks } from "../server/special-ledger";
-import { ACCOUNTS_KEY, claimComplaints, complaintQueue, parseAccounts, parseComplaintResult, saveComplaintResult } from "../server/special-complaints";
+import { ACCOUNTS_KEY, claimComplaints, complaintQueue, parseAccounts, parseComplaintResult, saveComplaintResult, savePostText } from "../server/special-complaints";
 import { withD1Retry } from "./d1-retry";
 
 type IngestEnv = Omit<AgentReachEnv, "AI"> & {
@@ -277,6 +277,10 @@ export default {
       const object = SHOT_NAME.test(file) ? await env.EVIDENCE?.get(`special/${file}`) : null;
       if (!object) return Response.json({ error: "Not found" }, { status: 404 });
       return new Response(object.body, { headers: { "content-type": "image/jpeg" } });
+    }
+    if (path === "/special/text" && request.method === "POST") {
+      try { return Response.json(await savePostText(env.HYPERDRIVE as unknown as SpecialD1, await readJson(request, 20_000))); }
+      catch (e) { return Response.json({ error: String((e as Error).message).slice(0, 160) }, { status: 400 }); }
     }
     if (path === "/special/complaints" && request.method === "GET") {
       return Response.json(await complaintQueue(env.HYPERDRIVE as unknown as SpecialD1));

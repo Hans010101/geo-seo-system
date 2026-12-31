@@ -16,6 +16,8 @@ function makeDb() {
   db.exec(`CREATE TABLE monitor_articles (id INTEGER PRIMARY KEY, url TEXT, domain TEXT, title TEXT, contentMd TEXT, analysisSummary TEXT, sourcePlatform TEXT,
     publishedAt INTEGER, relevance TEXT, sentimentScore INTEGER, authorName TEXT, authorFollowers INTEGER, viewCount INTEGER, createdAt INTEGER)`);
   db.exec(readFileSync("scripts/special-topics-auto.sql", "utf8"));
+  db.exec(readFileSync("scripts/special-complaints.sql", "utf8"));
+  db.exec(readFileSync("scripts/special-post-texts.sql", "utf8"));
   type Bound = { sql: string; args: unknown[] };
   const exec = ({ sql, args }: Bound) => ({ meta: { changes: Number(db.prepare(sql).run(...(args as never[])).changes) } });
   const stmt = (sql: string, args: unknown[] = []): any => ({
