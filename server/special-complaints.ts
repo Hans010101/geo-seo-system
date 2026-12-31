@@ -138,16 +138,20 @@ const entryRows = async (client: SpecialD1, slug: string, seqs: number[]) =>
     .all<EntryRow & { linkStatus: string; complaintCount: number }>()).results;
 
 /**
- * Drafts for posts the admin picked by hand (第一次投诉没有建议的，或再投诉)。Posts without a violation are remembered as clear,
- * so 再投诉 moves on to the next ones instead of reading the same posts again.
+ * Drafts for the posts behind 再投诉, or picked by hand. What the model found is remembered (待确认, or clear), so opening
+ * 再投诉 again does not read the same posts twice.
  */
 export async function draftComplaints(client: SpecialD1, slug: string, seqs: number[], review: Reviewer, now = Date.now()) {
   const rows = (await entryRows(client, slug, seqs.slice(0, MAX_PER_CONFIRM))).filter(r => r.url);
   const reviews = rows.length ? await reviewRows(client, rows, review) : new Map<string, Review>();
-  const clear = rows.filter(r => reviews.has(r.url) && !reviews.get(r.url)!.category);
-  if (clear.length) {
-    await client.batch(clear.map(r => client.prepare(`INSERT INTO specialComplaints (postKey, url, platform, state, createdAt, updatedAt)
-      SELECT ?1, ?2, ?3, 'clear', ?4, ?4 WHERE NOT EXISTS (SELECT 1 FROM specialComplaints WHERE postKey = ?1)`).bind(postKey(r.url), r.url, r.platform, now)));
+  const read = rows.filter(r => reviews.has(r.url));
+  if (read.length) {
+    await client.batch(read.map(r => {
+      const v = reviews.get(r.url)!;
+      return client.prepare(`INSERT INTO specialComplaints (postKey, url, platform, state, category, basis, statement, createdAt, updatedAt)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8 WHERE NOT EXISTS (SELECT 1 FROM specialComplaints WHERE postKey = ?1 AND state IN ('suggested', 'queued', 'running', 'failed', 'clear'))`)
+        .bind(postKey(r.url), r.url, r.platform, v.category ? "suggested" : "clear", v.category, v.basis || null, v.statement || null, now);
+    }));
   }
   return rows.flatMap(r => {
     const v = reviews.get(r.url);
