@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { listSpecialTasks, postKey, type SpecialD1 } from "./special-auto";
 import {
-  claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS,
-  queueNewViolations, reviewNewPosts, saveComplaintResult, savePostText, STALE_CLAIM_MS, type Reviewer,
+  claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, fileComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS,
+  queueNewViolations, queueRequested, reviewNewPosts, saveComplaintResult, savePostText, STALE_CLAIM_MS, type Reviewer,
 } from "./special-complaints";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 
@@ -14,7 +14,7 @@ const item = (seq: number) => ({ seq, category: "abuse" as const, statement: "�
 function makeDb() {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync("scripts/special-topics.sql", "utf8"));
-  db.exec("CREATE TABLE sysConfigs (configKey TEXT PRIMARY KEY, configValue TEXT)");
+  db.exec("CREATE TABLE sysConfigs (configKey TEXT PRIMARY KEY, configValue TEXT, updatedAt INTEGER)");
   db.exec("CREATE TABLE monitor_articles (id INTEGER PRIMARY KEY, url TEXT, title TEXT, contentMd TEXT, createdAt INTEGER)");
   db.exec(readFileSync("scripts/special-topics-auto.sql", "utf8"));
   db.exec(readFileSync("scripts/special-complaints.sql", "utf8"));
@@ -44,7 +44,7 @@ function makeDb() {
 }
 const reviewer = (hit: boolean, seen: string[] = [], doubtful = false): Reviewer => async posts => {
   seen.push(...posts.map(p => p.text));
-  return posts.map(p => (hit ? { i: p.i, category: "abuse" as const, basis: "傻X", statement: "正文辱骂当事人", doubtful } : { i: p.i, category: null, basis: "", statement: "", doubtful: false }));
+  return posts.map(p => (hit ? { i: p.i, category: "abuse" as const, basis: "傻X", statement: "正文用脏话辱骂当事人", doubtful } : { i: p.i, category: null, basis: "", statement: "", doubtful: false }));
 };
 
 describe("reading a post", () => {
@@ -114,6 +114,62 @@ describe("the full text", () => {
     await reviewNewPosts(t.client, reviewer(true, [], true), 48, NOW);
     expect(await queueNewViolations(t.client, NOW)).toBe(0);
     expect(Array.from((await latestComplaints(t.client)).values())[0]).toMatchObject({ state: "suggested", doubtful: true });
+  });
+});
+
+describe("one press of 再投诉", () => {
+  const press = async (t: ReturnType<typeof makeDb>, review: Reviewer, seqs?: number[], now = NOW) => {
+    let queued = 0;
+    for (let i = 0; i < 9; i++) {
+      const r = await fileComplaints(t.client, "a", "管理员", review, seqs, now);
+      queued += r.queued;
+      if (!r.left && !r.queued && i) return { queued, clean: r.clean, waiting: r.waiting };
+    }
+    throw new Error("never ends");
+  };
+  const states = (t: ReturnType<typeof makeDb>) => t.rows("SELECT state, category, confirmedBy FROM specialComplaints ORDER BY id");
+  const setup = (n: number, extra = {}) => {
+    const t = makeDb();
+    for (let i = 1; i <= n; i++) t.entry("a", i, i, extra);
+    t.run("UPDATE specialEntries SET evidenced = 1, firstSeenDate = '2026-12-31'");
+    return t;
+  };
+  it("reads, picks the type and queues all violations, 疑似 and earlier complaints included", async () => {
+    const t = setup(25, { complained: 1 });
+    expect(await press(t, reviewer(true, [], true))).toEqual({ queued: 25, clean: 0, waiting: 0 });
+    expect(states(t)[0]).toEqual({ state: "queued", category: "abuse", confirmedBy: "管理员" });
+    expect(await press(t, reviewer(true))).toMatchObject({ queued: 0 });
+  });
+  it("never files a post without a violation", async () => {
+    const t = setup(3);
+    expect(await press(t, reviewer(false))).toEqual({ queued: 0, clean: 3, waiting: 0 });
+    expect(await queueRequested(t.client, NOW)).toBe(0);
+    expect(states(t).every(r => r.state === "clear")).toBe(true);
+  });
+  it("carries on by itself with posts whose page is read later, but not with posts filed after that day", async () => {
+    const t = setup(1, { read: false });
+    expect(await press(t, reviewer(true))).toEqual({ queued: 0, clean: 0, waiting: 1 });
+    t.entry("a", 2, 2);
+    t.run("UPDATE specialEntries SET evidenced = 1, firstSeenDate = '2027-01-02' WHERE seq = 2");
+    await savePostText(t.client, { url: "https://m.weibo.cn/detail/5000000000001", text: "全文" }, NOW + 1);
+    await reviewNewPosts(t.client, reviewer(true, [], true), 48, NOW + 2);
+    expect(await queueRequested(t.client, NOW + 3)).toBe(1);
+    expect(states(t).map(r => r.state).sort()).toEqual(["queued", "suggested"]);
+  });
+  it("takes only the ticked posts, and waits for the screenshot otherwise", async () => {
+    const t = setup(3);
+    expect(await press(t, reviewer(true), [2])).toMatchObject({ queued: 1 });
+    expect(t.rows("SELECT * FROM sysConfigs")).toEqual([]);
+    t.run("UPDATE specialEntries SET evidenced = 0");
+    expect(await press(t, reviewer(true))).toMatchObject({ queued: 0, waiting: 2 });
+  });
+  it("repeats a complaint after three days, not before", async () => {
+    const t = setup(1);
+    await press(t, reviewer(true));
+    const [task] = await claimComplaints(t.client, ["微博"], 5, NOW);
+    await saveComplaintResult(t.client, { id: task.id, status: "done", note: "", shot: false }, null, NOW);
+    expect(await press(t, reviewer(true), undefined, NOW + REPEAT_AFTER_MS - 1)).toMatchObject({ queued: 0 });
+    expect(await press(t, reviewer(true), undefined, NOW + REPEAT_AFTER_MS)).toMatchObject({ queued: 1 });
   });
 });
 
