@@ -90,6 +90,19 @@ def test_a_missing_picture_does_not_stop_the_table():
     assert list(base.glob("*/*.xlsx"))
 
 
+def test_only_the_named_account():
+    storage = Path(tempfile.mkdtemp())
+    (storage / "GoogleDrive-other@example.com/我的云端硬盘").mkdir(parents=True)
+    for cfg in ({}, {"drive_account": "me@example.com"}):
+        try:
+            d.drive_root(cfg, storage)
+        except RuntimeError:
+            continue
+        raise AssertionError("wrote to an account nobody chose")
+    (storage / "GoogleDrive-me@example.com/My Drive").mkdir(parents=True)
+    assert d.drive_root({"drive_account": "me@example.com"}, storage).parent.name == "GoogleDrive-me@example.com"
+
+
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):

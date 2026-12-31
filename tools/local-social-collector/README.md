@@ -69,7 +69,7 @@ ROOT="$HOME/Library/Application Support/TronGeo/local-social-collector"
 
 ## 专项台账同步到 Google Drive（drive_sync.py）
 
-- 每小时 :40 把每个专项的台账表、取证截图、投诉回执写到本机 Google Drive 客户端的“专项处置台账”，另有一张“专项总表”。登录了多个 Drive 时，在 `config.json` 写 `drive_account`。
+- 每小时 :40 把每个专项的台账表、取证截图、投诉回执写到本机 Google Drive 客户端的“专项处置台账”，另有一张“专项总表”。写到哪个账号由 `config.json` 的 `drive_account` 指定，没写或客户端没登录该账号就不写。
 - 单向同步：以 TRON GEO 台账为准，在表格里手改的内容下次会被覆盖；表格原位更新，链接不变。Drive 里的文件不会被删除。
 - 同步后专项页的“Google 台账表 / Drive 文件夹 / 截图取证”指向新位置；旧位置记在总表和 `drive-state.json`。
 - 手动跑一个专项：`drive_sync.py run --topic <slug>`；日志在 `drive.log`。

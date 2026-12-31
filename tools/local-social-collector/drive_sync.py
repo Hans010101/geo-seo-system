@@ -34,15 +34,16 @@ COLUMNS = [("序号", 6), ("标题", 48), ("平台", 10), ("原文链接", 34), 
            ("取证截图", 10), ("投诉回执", 10), ("备注", 40)]
 
 
-def drive_root(cfg):
-    """The one Google Drive this Mac is signed in to, or the account named in config.json (drive_account)."""
-    found = sorted((Path.home() / "Library/CloudStorage").glob(f"GoogleDrive-{cfg.get('drive_account') or '*'}"))
-    if len(found) != 1:
-        raise RuntimeError("没有找到已登录的 Google Drive" if not found else "登录了多个 Google Drive，请在 config.json 写明 drive_account")
+def drive_root(cfg, storage=None):
+    """My Drive of the account named in config.json (drive_account); never any other account signed in on this Mac."""
+    account = cfg.get("drive_account")
+    if not account:
+        raise RuntimeError("config.json 里没有写 drive_account")
+    home = (storage or Path.home() / "Library/CloudStorage") / f"GoogleDrive-{account}"
     for name in ("我的云端硬盘", "My Drive"):
-        if (found[0] / name).is_dir():
-            return found[0] / name
-    raise RuntimeError("Google Drive 还没有准备好")
+        if (home / name).is_dir():
+            return home / name
+    raise RuntimeError(f"Google Drive 客户端没有登录 {account}")
 
 
 def item_id(path):
