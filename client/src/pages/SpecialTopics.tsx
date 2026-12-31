@@ -37,9 +37,13 @@ type Entry = inferRouterOutputs<AppRouter>["special"]["entries"][number];
 const inQueue = (e: Entry) => e.complaint?.state === "queued" || e.complaint?.state === "running";
 const canComplain = (e: Entry) => !!e.url && e.linkStatus === "valid" && COMPLAINT_PLATFORMS.includes(e.platform) && e.complaint?.state !== "running";
 const REPEAT_AFTER_MS = 3 * 86_400_000;
-/** 再投诉 takes posts that are still up, were complained about over 3 days ago and are not known to be clean. */
-const canRepeat = (e: Entry) => canComplain(e) && e.complained && !inQueue(e) && !["clear", "limited"].includes(e.complaint?.state ?? "")
+/** What 投诉 / 再投诉 can take: posts still up, not queued, turned down or already restricted; a repeat waits 3 days. */
+const canFile = (e: Entry) => canComplain(e) && !inQueue(e) && !["limited", "dismissed"].includes(e.complaint?.state ?? "")
   && Date.now() - (e.complaint?.submittedAt ?? 0) > REPEAT_AFTER_MS;
+const isClean = (e: Entry) => e.complaint?.state === "clear";
+/** Drafts waiting for a yes come first, then the least complained about, then the newest. */
+const byNeed = (a: Entry, b: Entry) => Number(b.complaint?.state === "suggested") - Number(a.complaint?.state === "suggested")
+  || a.complaintCount - b.complaintCount || (b.publishedAt ?? 0) - (a.publishedAt ?? 0);
 /** 进展: one word for where this post stands. */
 function progress(e: Entry): { key: string; label: string; tone: string } {
   if (e.linkStatus === "dead") return { key: "dead", label: "已失效", tone: "text-red-600" };
@@ -261,7 +265,7 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
   const [complaint, setComplaint] = useState("all");
   const [open, setOpen] = useState<Entry | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
-  const [filing, setFiling] = useState<{ entries: Entry[]; repeat?: boolean } | null>(null);
+  const [filing, setFiling] = useState<{ entries: Entry[]; clean?: Entry[]; again: boolean } | null>(null);
   const [archiving, setArchiving] = useState(false);
   const [showReviews, setShowReviews] = useState(false);
   const { data: reviews } = trpc.special.reviews.useQuery({ slug: topic.slug });
@@ -274,7 +278,10 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
     (complaint === "all" || (complaint === "yes" ? e.complained : complaint === "no" ? !e.complained : progress(e).key === complaint)),
   ), [entries, platform, link, evidence, complaint]);
 
-  const repeatable = useMemo(() => (entries ?? []).filter(canRepeat).sort((a, b) => a.complaintCount - b.complaintCount || (b.publishedAt ?? 0) - (a.publishedAt ?? 0)), [entries]);
+  const fileable = useMemo(() => [false, true].map(again => {
+    const all = (entries ?? []).filter(e => canFile(e) && e.complained === again).sort(byNeed);
+    return { again, todo: all.filter(e => !isClean(e)), clean: all.filter(isClean) };
+  }).filter(x => x.todo.length + x.clean.length > 0), [entries]);
   const filtered = platform !== "core" || link !== "all" || evidence !== "all" || complaint !== "all";
   const show = (state: string) => { setPlatform(state === "all" ? "core" : "all"); setLink("all"); setEvidence("all"); setComplaint(state); };
 
@@ -306,10 +313,10 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
         <span>失效 <b className="text-red-600">{c.dead}</b></span>
         <span>已取证 <b>{c.evidenced}</b></span>
         <span className="flex items-center gap-2">已投诉 <b>{c.complained}</b>
-          {canEdit && topic.status === "active" && (
-            <Button size="sm" variant="outline" className="h-7 px-2.5 text-primary" disabled={!repeatable.length}
-              onClick={() => setFiling({ entries: repeatable.slice(0, MAX_SELECTED), repeat: true })}>再投诉{repeatable.length ? `（${repeatable.length}）` : ""}</Button>
-          )}
+          {canEdit && topic.status === "active" && fileable.map(({ again, todo, clean }) => (
+            <Button key={String(again)} size="sm" variant="outline" className="h-7 px-2.5 text-primary"
+              onClick={() => setFiling({ entries: todo.slice(0, MAX_SELECTED), clean, again })}>{again ? "再投诉" : "投诉"}{todo.length ? `（${todo.length}）` : ""}</Button>
+          ))}
         </span>
         {c.toConfirm > 0 && <button onClick={() => show("suggested")} className="hover:text-primary">待确认 <b className="text-amber-700">{c.toConfirm}</b></button>}
         {c.queued > 0 && <button onClick={() => show("queued")} className="hover:text-primary">排队中 <b>{c.queued}</b></button>}
@@ -338,7 +345,7 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
                 {chosen.every(e => e.complaint?.state === "queued") ? "撤回" : "不投诉"}
               </Button>
             )}
-            <Button size="sm" onClick={() => setFiling({ entries: chosen })}>{chosen.every(e => e.complained) ? "再投诉" : "投诉"}（{chosen.length}）</Button>
+            <Button size="sm" onClick={() => setFiling({ entries: chosen, again: chosen.every(e => e.complained) })}>{chosen.every(e => e.complained) ? "再投诉" : "投诉"}（{chosen.length}）</Button>
           </span>
         )}
       </div>
@@ -450,18 +457,26 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      {filing && <ComplaintDialog slug={topic.slug} entries={filing.entries} repeat={filing.repeat} onClose={() => setFiling(null)} onDone={() => { setFiling(null); setPicked(new Set()); }} />}
+      {filing && <ComplaintDialog slug={topic.slug} entries={filing.entries} clean={filing.clean} again={filing.again} onClose={() => setFiling(null)} onDone={() => { setFiling(null); setPicked(new Set()); }} />}
     </div>
   );
 }
 
 type Filing = { category: string; statement: string; basis: string; clear?: boolean };
 
-/** Every post is confirmed with its own reason; posts without a draft are read by the model first. */
-function ComplaintDialog({ slug, entries, repeat, onClose, onDone }: { slug: string; entries: Entry[]; repeat?: boolean; onClose: () => void; onDone: () => void }) {
+/** A request to check, not a claim: what goes with a reason the admin picked when the model found no violation. */
+const askToCheck = (category: string) => `请核实这条内容是否涉及${CATEGORIES.find(([v]) => v === category)?.[1] ?? "违规"}。`;
+
+/**
+ * Every post is confirmed with its own reason; posts without a draft are read by the model first.
+ * Opened from 投诉 / 再投诉 (clean given), posts without a violation move to 未见违规, where the admin can still take one up.
+ */
+function ComplaintDialog({ slug, entries, clean, again, onClose, onDone }: { slug: string; entries: Entry[]; clean?: Entry[]; again: boolean; onClose: () => void; onDone: () => void }) {
   const utils = trpc.useUtils();
-  const [listed, setList] = useState(entries);
-  const [form, setForm] = useState<Record<number, Filing>>(() => Object.fromEntries(entries.map(e => [e.seq,
+  const [listed, setList] = useState(() => [...entries, ...(clean ?? [])]);
+  const [taken, setTaken] = useState<Set<number>>(new Set());
+  const [showClean, setShowClean] = useState(false);
+  const [form, setForm] = useState<Record<number, Filing>>(() => Object.fromEntries(listed.map(e => [e.seq,
     { category: e.complaint?.category ?? "", statement: e.complaint?.statement ?? "", basis: e.complaint?.basis ?? "", clear: e.complaint?.state === "clear" }])));
   const set = (seq: number, patch: Partial<Filing>) => setForm(prev => ({ ...prev, [seq]: { ...prev[seq], ...patch } }));
   const draft = trpc.special.draftComplaints.useMutation({
@@ -483,23 +498,29 @@ function ComplaintDialog({ slug, entries, repeat, onClose, onDone }: { slug: str
       onDone();
     },
   });
-  // 再投诉 reads up to 20 posts at once: the ones without a violation leave the list by themselves.
-  const list = repeat ? listed.filter(e => !(form[e.seq].clear && !form[e.seq].statement)) : listed;
+  const list = clean ? listed.filter(e => !form[e.seq].clear || taken.has(e.seq)) : listed;
+  const aside = clean ? listed.filter(e => form[e.seq].clear && !taken.has(e.seq)) : [];
+  const reading = draft.isPending;
+  const pickCategory = (seq: number, category: string) => setForm(prev => {
+    const f = prev[seq];
+    const own = f.statement.trim() && f.statement !== askToCheck(f.category);
+    return { ...prev, [seq]: { ...f, category, statement: f.clear && !own ? askToCheck(category) : f.statement } };
+  });
   const close = () => { if (draft.data) void utils.special.entries.invalidate({ slug }); onClose(); };
   const ready = list.length > 0 && list.every(e => form[e.seq].category && form[e.seq].statement.trim().length >= 8);
   return (
     <Dialog open onOpenChange={v => !v && close()}>
       <DialogContent className="max-w-2xl sm:max-w-2xl">
-        <DialogHeader><DialogTitle>{entries.every(e => e.complained) ? "再投诉" : "投诉"} {list.length} 条{listed.length > list.length ? <span className="ml-2 text-sm font-normal text-muted-foreground">未见违规 {listed.length - list.length} 条</span> : null}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{again ? "再投诉" : "投诉"} {list.length} 条</DialogTitle></DialogHeader>
         <div className="max-h-[60vh] min-w-0 space-y-3 overflow-y-auto pr-1">
           {list.map(e => {
             const f = form[e.seq];
-            const waiting = draft.isPending && !f.statement && !f.clear;
+            const waiting = reading && !f.statement && !f.clear;
             return (
               <div key={e.seq} className="min-w-0 rounded-md border p-3 space-y-2 text-sm">
                 <div className="flex items-start gap-2">
                   <a href={e.url ?? undefined} target="_blank" rel="noreferrer" className="min-w-0 flex-1 line-clamp-2 break-words hover:text-primary">{e.title}</a>
-                  <button aria-label={`移除 ${e.seq}`} onClick={() => setList(listed.filter(x => x.seq !== e.seq))} className="text-muted-foreground hover:text-foreground"><X className="h-4 w-4" /></button>
+                  <button aria-label={`移除 ${e.seq}`} onClick={() => taken.has(e.seq) ? setTaken(new Set(Array.from(taken).filter(x => x !== e.seq))) : setList(listed.filter(x => x.seq !== e.seq))} className="text-muted-foreground hover:text-foreground"><X className="h-4 w-4" /></button>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
                   <span>{e.platform}</span>
@@ -509,7 +530,7 @@ function ComplaintDialog({ slug, entries, repeat, onClose, onDone }: { slug: str
                   {f.basis && <span className="min-w-0 break-words">“{f.basis}”</span>}
                 </div>
                 <div className="flex items-start gap-2">
-                  <Select value={f.category} onValueChange={v => set(e.seq, { category: v })}>
+                  <Select value={f.category} onValueChange={v => pickCategory(e.seq, v)}>
                     <SelectTrigger className="h-9 w-[120px] shrink-0" aria-label={`违规类型 ${e.seq}`}><SelectValue placeholder="违规类型" /></SelectTrigger>
                     <SelectContent>{CATEGORIES.filter(([v]) => !UNSUPPORTED[e.platform]?.includes(v)).map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
                   </Select>
@@ -519,6 +540,21 @@ function ComplaintDialog({ slug, entries, repeat, onClose, onDone }: { slug: str
               </div>
             );
           })}
+          {aside.length > 0 && (
+            <div className="text-sm">
+              <button onClick={() => setShowClean(!showClean)} className="flex items-center gap-1 py-1 text-muted-foreground hover:text-primary">
+                未见违规（{aside.length}）<ChevronDown className={`h-4 w-4 transition-transform ${showClean || !list.length ? "rotate-180" : ""}`} />
+              </button>
+              {(showClean || !list.length) && aside.map(e => (
+                <div key={e.seq} className="flex items-center gap-3 border-t py-2">
+                  <span className="shrink-0 text-xs text-muted-foreground">{e.platform}</span>
+                  <a href={e.url ?? undefined} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:text-primary">{e.title}</a>
+                  <button aria-label={`投诉 ${e.seq}`} onClick={() => { if (list.length >= MAX_SELECTED) toast.error(`一次最多选 ${MAX_SELECTED} 条`); else setTaken(new Set(taken).add(e.seq)); }}
+                    className="shrink-0 text-primary hover:underline">投诉</button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={close}>取消</Button>
