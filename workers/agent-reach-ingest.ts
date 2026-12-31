@@ -11,7 +11,8 @@ import { storeMarketRows, type D1Like } from "../server/market";
 import { parseIndustryBatch } from "../server/industry-calc";
 import { parseIndustryMetrics, parseIndustrySnapshot } from "../server/industry-metrics";
 import { storeIndustryItems, type D1Like as IndustryD1 } from "../server/industry";
-import { listSpecialTasks, parseSpecialResult, saveSpecialResult, shotFile, type SpecialD1 } from "../server/special-auto";
+import { listSpecialTasks, parseSpecialResult, saveSpecialResult, SHOT_NAME, shotFile, type SpecialD1 } from "../server/special-auto";
+import { ledgerEntries, ledgerTopics, parseDriveLinks, saveDriveLinks } from "../server/special-ledger";
 import { ACCOUNTS_KEY, claimComplaints, complaintQueue, parseAccounts, parseComplaintResult, saveComplaintResult } from "../server/special-complaints";
 import { withD1Retry } from "./d1-retry";
 
@@ -20,7 +21,7 @@ type IngestEnv = Omit<AgentReachEnv, "AI"> & {
   /** Producer on the cron worker's queue: new 行业动态 items trigger a triage right away. */
   MONITOR_QUEUE?: { send(body: unknown): Promise<void> };
   /** 专项处置取证截图。 */
-  EVIDENCE?: { put(key: string, value: ReadableStream | null, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown> };
+  EVIDENCE?: { get(key: string): Promise<{ body: ReadableStream } | null>; put(key: string, value: ReadableStream | null, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown> };
 };
 
 const MAX_BODY_BYTES = 48_000;
@@ -258,6 +259,24 @@ export default {
     if (path === "/special/tasks" && request.method === "GET") {
       const limit = Math.min(250, Math.max(1, Number(new URL(request.url).searchParams.get("limit")) || 40));
       return Response.json({ tasks: await listSpecialTasks(env.HYPERDRIVE as unknown as SpecialD1, limit) });
+    }
+    if (path === "/special/ledger" && request.method === "GET") {
+      // The Mac copies the ledger and its screenshots to Google Drive.
+      const slug = new URL(request.url).searchParams.get("slug");
+      const client = env.HYPERDRIVE as unknown as SpecialD1;
+      return Response.json(slug ? { entries: await ledgerEntries(client, slug) } : { topics: await ledgerTopics(client) });
+    }
+    if (path === "/special/drive" && request.method === "POST") {
+      let links;
+      try { links = parseDriveLinks(await readJson(request, 4_000)); }
+      catch (e) { return Response.json({ error: String((e as Error).message).slice(0, 160) }, { status: 400 }); }
+      return Response.json(await saveDriveLinks(env.HYPERDRIVE as unknown as SpecialD1, links));
+    }
+    if (path.startsWith("/special/shot/") && request.method === "GET") {
+      const file = path.slice("/special/shot/".length);
+      const object = SHOT_NAME.test(file) ? await env.EVIDENCE?.get(`special/${file}`) : null;
+      if (!object) return Response.json({ error: "Not found" }, { status: 404 });
+      return new Response(object.body, { headers: { "content-type": "image/jpeg" } });
     }
     if (path === "/special/complaints" && request.method === "GET") {
       return Response.json(await complaintQueue(env.HYPERDRIVE as unknown as SpecialD1));

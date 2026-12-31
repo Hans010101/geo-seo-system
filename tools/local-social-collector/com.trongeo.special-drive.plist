@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.trongeo.special-drive</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__ROOT__/venv/bin/python</string>
+		<string>__ROOT__/drive_sync.py</string>
+		<string>run</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+	</dict>
+	<!-- 专项台账同步到 Google Drive: every hour at :40, no browser; writes only what changed. -->
+	<key>StartCalendarInterval</key>
+	<dict><key>Minute</key><integer>40</integer></dict>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>__ROOT__/drive.log</string>
+	<key>StandardErrorPath</key>
+	<string>__ROOT__/drive-error.log</string>
+</dict>
+</plist>
