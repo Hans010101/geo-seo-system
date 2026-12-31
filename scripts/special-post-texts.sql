@@ -6,5 +6,5 @@ CREATE TABLE IF NOT EXISTS specialPostTexts (
   tries INTEGER NOT NULL DEFAULT 1,
   readAt INTEGER NOT NULL
 );
--- 1: 疑似, wording the reviewer is not certain about. Never filed without an admin.
+-- 1: 疑似, wording the reviewer is not certain about. Filed like the others.
 ALTER TABLE specialComplaints ADD COLUMN doubtful INTEGER NOT NULL DEFAULT 0;

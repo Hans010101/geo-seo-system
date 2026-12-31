@@ -24,6 +24,8 @@ class FakePlaywright:
 sys.modules["playwright.sync_api"].sync_playwright = FakePlaywright
 import complaint as c  # noqa: E402
 
+send = c.weibo_send
+
 
 class Page:
     def set_default_timeout(self, _):
@@ -72,6 +74,42 @@ def test_outcomes():
     assert outcome(form=RuntimeError("timeout"))[0][1] == "举报页面打不开或已改版"
 
 
+class SendPage:
+    """A form page whose reply can be unreadable and whose receipt shows after a few looks."""
+
+    def __init__(self, reply=None, receipt_after=None):
+        self.reply, self.receipt_after, self.looks = reply, receipt_after, 0
+
+    def on(self, _name, hear):
+        self.hear = hear
+
+    def locator(self, _s):
+        def click():
+            def read():
+                if self.reply is None:
+                    raise RuntimeError("navigated away")
+                return self.reply
+            self.hear(types.SimpleNamespace(url="https://x/aj/reportspam?", json=read))
+        return types.SimpleNamespace(click=click)
+
+    def wait_for_timeout(self, _ms):
+        self.looks += 1
+
+    def inner_text(self, _s, timeout=0):
+        return "你的投诉已提交，我们将尽快处理。" if self.receipt_after is not None and self.looks >= self.receipt_after else "表单"
+
+
+def test_weibo_receipt():
+    send(SendPage(None, receipt_after=3))
+    send(SendPage({"code": "100000"}))
+    for page, kind in ((SendPage({"code": "100001", "msg": "操作频繁"}), c.Refused), (SendPage(None), RuntimeError)):
+        try:
+            send(page)
+        except kind:
+            continue
+        raise AssertionError(kind)
+
+
 def one_round(queue, tasks, statuses, hour=10, lose=()):
     """Runs one round against a fake server; returns what was delivered and whether a browser was started."""
     root = Path(tempfile.mkdtemp())
@@ -112,6 +150,8 @@ def test_rounds():
     # Nothing confirmed, or night: no browser at all.
     assert one_round({"queued": {}, "accounts": FRESH}, [], {})[1] is False
     assert one_round({"queued": {"微博": 1}, "accounts": FRESH}, [task(1)], {1: "done"}, hour=2)[1] is False
+    # At night the admin's own go out, automatic ones wait.
+    assert one_round({"queued": {"微博": 2}, "manual": {"微博": 1}, "accounts": FRESH}, [task(1)], {1: "done"}, hour=2)[0] == [(1, "done")]
     # A signed-out account is not looked at every ten minutes.
     out = {**FRESH, "微博": {"ok": False, "at": c_time() * 1000}}
     assert one_round({"queued": {"微博": 1}, "accounts": out}, [], {})[1] is False
@@ -128,5 +168,6 @@ def test_rounds():
 
 if __name__ == "__main__":
     test_outcomes()
+    test_weibo_receipt()
     test_rounds()
     print("ok")

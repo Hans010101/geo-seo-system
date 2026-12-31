@@ -173,12 +173,28 @@ def weibo_form(page, task):
 
 
 def weibo_send(page):
-    with page.expect_response(lambda r: "/aj/reportspam" in r.url, timeout=SUBMIT_WAIT) as reply:
-        page.locator('[node-type="subBtn"]').click()
-    answer = reply.value.json()
-    page.wait_for_timeout(2500)
-    if str(answer.get("code")) != "100000":
-        raise Refused(str(answer.get("msg") or f"微博返回 {answer.get('code')}")[:80])
+    """The receipt page decides: Weibo leaves the form at once, often before the reply itself can be read."""
+    replies = []
+    page.on("response", lambda r: replies.append(r) if "/aj/reportspam" in r.url else None)
+    page.locator('[node-type="subBtn"]').click()
+    code, message = None, ""
+    for _ in range(SUBMIT_WAIT // 500):
+        page.wait_for_timeout(500)
+        try:
+            if "投诉已提交" in page.inner_text("body", timeout=2_000):
+                return
+        except Exception:
+            pass  # between the two pages
+        while replies and code is None:
+            try:
+                answer = replies.pop(0).json()
+                code, message = str(answer.get("code")), str(answer.get("msg") or "")
+            except Exception:
+                pass
+        if code is not None and code != "100000":
+            raise Refused((message or f"微博返回 {code}")[:80])
+    if code != "100000":
+        raise RuntimeError("no receipt")
 
 
 def toutiao_form(page, task):
@@ -312,15 +328,17 @@ def run(args):
         return 1
     checked = body.get("accounts") or {}
     age = min((time.time() * 1000 - a["at"] for a in checked.values()), default=float("inf"))
-    waiting = [p for p, n in (body.get("queued") or {}).items() if n]
+    # What an admin pressed 再投诉 for goes out at any hour; automatic ones only in HOURS.
+    night = now.hour not in HOURS
+    waiting = [p for p, n in (body.get("manual" if night else "queued") or {}).items() if n]
     down = [p for p in waiting if not (checked.get(p) or {}).get("ok")]
     # The daily visit keeps the sign-ins alive; a signed-out account is looked at again once an hour, not every round.
-    if now.hour not in HOURS or (age < 20 * 3_600_000 and (not waiting or (len(down) == len(waiting) and age < 3_600_000))):
+    if (night and not waiting) or (age < 20 * 3_600_000 and (not waiting or (len(down) == len(waiting) and age < 3_600_000))):
         return 0
     with sync_playwright() as playwright:
         context = browser(playwright)
         state = accounts(context)
-        http, body = request(cfg, "/special/complaints", {"Content-Type": "application/json"}, json.dumps({"accounts": state, "limit": args.limit}).encode())
+        http, body = request(cfg, "/special/complaints", {"Content-Type": "application/json"}, json.dumps({"accounts": state, "limit": args.limit, "manualOnly": night}).encode())
         tasks = body.get("tasks") or []
         stopped, counts = {}, {}
         for i, task in enumerate(tasks):
@@ -370,7 +388,7 @@ def main():
     enter.set_defaults(func=login)
     sub.add_parser("status").set_defaults(func=status)
     runner = sub.add_parser("run")
-    runner.add_argument("--limit", type=int, default=5)
+    runner.add_argument("--limit", type=int, default=10)
     runner.set_defaults(func=run)
     one = sub.add_parser("try")
     for name in ("url", "platform", "category", "statement", "out"):
