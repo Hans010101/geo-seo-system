@@ -196,6 +196,20 @@ export async function listSpecialEntries(slug: string): Promise<SpecialEntry[]> 
 // 口径同舆情列表（按发布时间）：近7天/24h 新增 = 全部相关性；新发表 = 今日（北京时间）发布；
 // 相关 = 今日 + 重点(高+中)；正面/负面 = 今日情感 4–5 / 1–2 分；中/高威胁 = 今日对应威胁。上期取最新一期早晚报。
 
+type EventCard = SpecialDashboard["events"][number];
+type RunningTopic = { name: string; eventKeys: string | null; n: number | null; prev: number | null };
+
+/** An event that was taken up stays on the board until its topic is archived, also when the briefs stop mentioning it. */
+export function withRunningTopics(cards: EventCard[], topics: RunningTopic[]): EventCard[] {
+  const shown = new Set(cards.map(c => c.key));
+  return [...cards, ...topics.flatMap(t => {
+    const keys = t.eventKeys ? (JSON.parse(t.eventKeys) as string[]) : [];
+    if (!keys.length || keys.some(k => shown.has(k))) return [];
+    const count = Number(t.n ?? 0), prevCount = Number(t.prev ?? 0);
+    return [{ key: keys[0], level: "", name: t.name, count, prevCount, trend: count > prevCount ? "up" : count < prevCount ? "down" : "flat", words: "" }];
+  })];
+}
+
 export type SpecialDashboard = {
   verdict: { level: string; change: string } | null;
   kpis: { key: string; label: string; value: number; prev: number | null; badWhenUp: boolean }[];
@@ -210,7 +224,7 @@ export async function specialDashboard(now = Date.now()): Promise<SpecialDashboa
   const today = bjDayStart(now);
   const trendFrom = today - 14 * DAY;
   const upper = now + DAY;
-  const [counts, todayRow, trendRows, brief, fresh] = await Promise.all([
+  const [counts, todayRow, trendRows, brief, fresh, running] = await Promise.all([
     client.prepare(`SELECT SUM(publishedAt >= ?) week, SUM(publishedAt >= ?) day FROM monitor_articles WHERE publishedAt >= ? AND publishedAt <= ?`)
       .bind(now - 7 * DAY, now - DAY, now - 7 * DAY, upper).first<{ week: number | null; day: number | null }>(),
     client.prepare(`SELECT COUNT(*) published, SUM(relevance IN ('high','medium')) relevant, SUM(sentimentScore >= 4) positive,
@@ -224,6 +238,9 @@ export async function specialDashboard(now = Date.now()): Promise<SpecialDashboa
         json_extract(data, '$.kpis') kpis, json_extract(data, '$.events') events FROM dailyBriefs ORDER BY generatedAt DESC LIMIT 1`)
       .first<{ id: string; level: string | null; change: string | null; kpis: string | null; events: string | null }>(),
     getSysConfig(NEW_EVENTS_KEY).then(parseNewEvents),
+    client.prepare(`SELECT t.name, t.eventKeys, SUM(e.publishedAt > ?1) n, SUM(e.publishedAt > ?2 AND e.publishedAt <= ?1) prev FROM specialTopics t
+      LEFT JOIN specialEntries e ON e.topicSlug = t.slug WHERE t.status = 'active' GROUP BY t.slug ORDER BY COALESCE(t.establishedAt, t.createdAt) DESC`)
+      .bind(now - DAY, now - 2 * DAY).all<RunningTopic>(),
   ]);
   const n = (v: number | null | undefined) => Number(v ?? 0);
   const prev = brief?.kpis ? (JSON.parse(brief.kpis) as Record<string, number>) : null;
@@ -250,7 +267,7 @@ export async function specialDashboard(now = Date.now()): Promise<SpecialDashboa
     ],
     trend,
     negativeShare: published ? Math.round((n(todayRow?.negative) / published) * 1000) / 10 : null,
-    events: [
+    events: withRunningTopics([
       ...events.slice(0, 7).map(e => ({
         key: String(e.key ?? ""), level: String(e.level ?? ""), name: String(e.short || e.title || ""),
         count: n(e.count), prevCount: typeof e.prevCount === "number" ? e.prevCount : null, trend: String(e.trend ?? "flat"),
@@ -260,7 +277,7 @@ export async function specialDashboard(now = Date.now()): Promise<SpecialDashboa
         key: e.key, level: e.level, name: e.name, count: e.count, prevCount: e.prevCount,
         trend: e.count > e.prevCount ? "up" : e.count < e.prevCount ? "down" : "flat", words: ruleText({ all: e.all }),
       })),
-    ].sort((a, b) => a.level.localeCompare(b.level)),
+    ].sort((a, b) => a.level.localeCompare(b.level)), running.results),
     briefId: brief?.id ?? null,
   };
 }

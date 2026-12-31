@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./db", () => ({ getDb: async () => null, getSysConfig: async () => null, setSysConfig: async () => {} }));
-import { bjDay, orderTopics, peakDay } from "./special-topics";
+import { bjDay, orderTopics, peakDay, withRunningTopics } from "./special-topics";
 
 describe("overview helpers", () => {
   const now = Date.UTC(2026, 11, 9, 8); // 16:00 Beijing
@@ -20,5 +20,15 @@ describe("overview helpers", () => {
       { slug: "d", establishedAt: Date.UTC(2026, 11, 8), createdAt: 4 },
     ]);
     expect(list.map(x => x.slug)).toEqual(["b", "d", "c", "a"]);
+  });
+});
+
+describe("withRunningTopics", () => {
+  const card = { key: "a", level: "P2", name: "甲", count: 3, prevCount: 1, trend: "up", words: "甲" };
+  it("keeps a taken-up event on the board until its topic is archived", () => {
+    const list = withRunningTopics([card], [
+      { name: "甲专项", eventKeys: '["a"]', n: 9, prev: 9 }, { name: "乙专项", eventKeys: '["b","c"]', n: 2, prev: 5 }, { name: "手工", eventKeys: "[]", n: 1, prev: 0 }, { name: "丙", eventKeys: '["d"]', n: null, prev: null },
+    ]);
+    expect(list.map(e => [e.key, e.name, e.count, e.trend])).toEqual([["a", "甲", 3, "up"], ["b", "乙专项", 2, "down"], ["d", "丙", 0, "flat"]]);
   });
 });
