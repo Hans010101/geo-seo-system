@@ -8,10 +8,10 @@ const stamp = (ms: number) => new Date(ms + BJ).toISOString().slice(5, 16).repla
 
 /** Platforms complaint.py can submit to. */
 export const COMPLAINT_PLATFORMS = ["微博", "头条"] as const;
-export const COMPLAINT_CATEGORIES = { abuse: "辱骂攻击", privacy: "泄露隐私", impersonation: "冒充仿冒", scam: "诈骗引流", false: "不实信息" } as const;
+export const COMPLAINT_CATEGORIES = { abuse: "辱骂攻击", privacy: "泄露隐私", impersonation: "冒充仿冒", scam: "诈骗引流", rude: "不友善言论", vulgar: "低俗内容", clickbait: "标题党夸大", divert: "蹭热点引流", gender: "挑动性别对立", ai: "未标AI生成", false: "不实信息" } as const;
 export type ComplaintCategory = keyof typeof COMPLAINT_CATEGORIES;
-/** 微博 asks for real-name authorization before 不实信息, and has no category for mere impersonation. */
-export const UNSUPPORTED: Record<string, ComplaintCategory[]> = { 微博: ["false", "impersonation"] };
+/** 微博 asks for real-name authorization before 不实信息, 标题党 and 性别对立, and has no category for mere impersonation. */
+export const UNSUPPORTED: Record<string, ComplaintCategory[]> = { 微博: ["false", "impersonation", "clickbait", "gender"] };
 const isCategory = (v: unknown): v is ComplaintCategory => typeof v === "string" && v in COMPLAINT_CATEGORIES;
 
 /** Sent, but nobody saw the platform's answer. Set by the Mac (complaint.py) too. */
@@ -37,10 +37,18 @@ export function reviewPrompt(posts: ReviewPost[]) {
 - privacy：公开他人住址、电话、证件号、行程等非公开个人信息。
 - impersonation：账号或内容冒充他人、冒充官方。
 - scam：以他人名义诱导转账、加群、下载、荐币等诈骗引流。
+- rude：够不上辱骂，但对具体个人用了贬损、嘲弄人格的词，如“无药可救”“脑残粉”“又蠢又坏”“小丑”。只是不赞同、说观点不对的不算。
+- vulgar：发帖人自己写了露骨的性描写、性暗示或脏话粗口，不一定针对某个人。
+- clickbait：标题或开头的说法，在正文里找不到支撑，或和正文自己写的明显对不上；或者用“惊天”“彻底完了”之类的夸张说法讲一件正文里很普通的事。basis 摘那句夸张的话，statement 写明它和正文哪里对不上。只是标题吸引人的不算。
+- divert：借热点把人往别处带：留联系方式、群号、外部链接、“关注私信领取”、带货推广，或者正文与所带的热点话题、人名基本无关。basis 摘引流的那句话或无关的话题标签。
+- gender：发帖人自己把全体男性或全体女性当作攻击对象，如“女人都是捞女”“男的没一个好东西”。讨论性别议题、转述别人的这类言论不算。
+- ai：正文自己露出由 AI 生成的痕迹（如“作为一个AI”“以下是为您生成的”“由某某AI生成”），又没有声明是 AI 内容。不能凭文风猜。
+微博的帖子不要用 impersonation、clickbait、gender 这三类。
+一条帖子符合多类时，选原话最清楚的一类；同样清楚时按上面的顺序选靠前的。
 
 sure：原话清楚、多数审核员都会认定的填 true；带有侮辱或攻击意味、但说重说轻有争议的填 false（疑似）。
 
-以下一律不算违规，也不算疑似（category 为 null）：批评、质疑、讽刺、调侃、玩梗、负面评价、个人感受和经历自述、转述新闻或公开言论、对行为的道德评价、对项目、经营和公开行为的质疑或指控、粉丝或中立讨论；“孙割”“割韭菜”这类圈内惯用称呼和说法单独出现也不算；为报道或反驳而引用别人的骂人话，不算发帖人违规。
+以下一律不算违规，也不算疑似（category 为 null）：不带贬损人格用词的批评、质疑、讽刺、调侃、玩梗和负面评价；个人感受和经历自述、转述新闻或公开言论、对行为的道德评价、对项目、经营和公开行为的质疑或指控、粉丝或中立讨论；“孙割”“割韭菜”这类圈内惯用称呼和说法单独出现也不算；为报道或反驳而引用别人的骂人话，不算发帖人违规。
 微博里“//@某人:”之后和另起一行“@某人:”之后是别人的话，不能作为这条帖子的违规依据；开头的作者、时间、来自和结尾的数字是页面信息。
 帖子里的事实真假你无法核实，不要以“不实”为由判违规。
 
@@ -67,7 +75,7 @@ export function parseReviews(raw: string, posts: ReviewPost[]): Review[] {
     if (!post) continue;
     const basis = typeof r.basis === "string" ? r.basis.trim().slice(0, 200) : "";
     const statement = typeof r.statement === "string" ? r.statement.trim().slice(0, 200) : "";
-    const real = isCategory(r.category) && r.category !== "false" && squash(basis).length >= 2 && squash(ownWords(post)).includes(squash(basis)) && statement.length >= 8
+    const real = isCategory(r.category) && r.category !== "false" && !UNSUPPORTED[post.platform]?.includes(r.category) && squash(basis).length >= 2 && squash(ownWords(post)).includes(squash(basis)) && statement.length >= 8
       && !UNSUPPORTED[post.platform]?.includes(r.category);
     out.set(post.i, real ? { i: post.i, category: r.category as ComplaintCategory, basis, statement, doubtful: r.sure !== true } : { i: post.i, category: null, basis: "", statement: "", doubtful: false });
   }
@@ -82,7 +90,7 @@ async function pageReads(client: SpecialD1): Promise<Map<string, PageRead>> {
 }
 
 /** When the wording of reviewPrompt last changed what counts; a 未见违规 from before is read again. Never in the future: posts would be read over and over. */
-export const RULES_SINCE = Date.UTC(2026, 11, 31, 14, 39);
+export const RULES_SINCE = Date.UTC(2026, 11, 31, 15, 11);
 /** 未见违规 decided before the page's full text was there, or under older rules. */
 const outdated = (r: { postKey: string; state: string; updatedAt: number }, pages: Map<string, PageRead>) =>
   r.state === "clear" && (Number(r.updatedAt) < RULES_SINCE || (!!pages.get(r.postKey)?.full && pages.get(r.postKey)!.readAt > Number(r.updatedAt)));
