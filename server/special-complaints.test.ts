@@ -171,14 +171,16 @@ describe("complaints", () => {
     expect(await queueNewViolations(client, NOW)).toBe(0);
   });
 
-  it("remembers posts read for 再投诉 that break no rule", async () => {
+  it("remembers what it read for 再投诉", async () => {
     const { client, entry, rows } = makeDb();
     entry("a", 1, 1); entry("a", 2, 2);
     const read: Reviewer = async posts => posts.map(p => ({ i: p.i, category: p.i === 0 ? null : "abuse" as const, basis: "", statement: p.i === 0 ? "" : "正文辱骂当事人" }));
     const drafts = await draftComplaints(client, "a", [1, 2], read, NOW);
     expect(drafts.filter(d => d.category)).toHaveLength(1);
     await draftComplaints(client, "a", [1, 2], read, NOW);
-    expect(rows("SELECT state FROM specialComplaints")).toEqual([{ state: "clear" }]);
+    expect(rows("SELECT state FROM specialComplaints ORDER BY id")).toEqual([{ state: "clear" }, { state: "suggested" }]);
+    expect((await confirmComplaints(client, "a", [item(2)], "管理员", NOW)).queued).toBe(1);
+    expect(rows("SELECT state FROM specialComplaints ORDER BY id")).toEqual([{ state: "clear" }, { state: "queued" }]);
   });
 
   it("refuses a reason the platform has no fitting category for", async () => {

@@ -3275,7 +3275,7 @@ const specialRouter = router({
     const { specialAdmin } = await import("./special-topics");
     return specialAdmin.draftComplaints(input.slug, input.seqs);
   }),
-  // The only way into the submission queue: an admin confirms each post with its reason.
+  // Old posts and repeats enter the submission queue only here: an admin confirms each with its reason.
   confirmComplaints: adminProcedure
     .input(z.object({
       slug: z.string().max(80),
