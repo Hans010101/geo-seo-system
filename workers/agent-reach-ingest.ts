@@ -12,7 +12,7 @@ import { parseIndustryBatch } from "../server/industry-calc";
 import { parseIndustryMetrics, parseIndustrySnapshot } from "../server/industry-metrics";
 import { storeIndustryItems, type D1Like as IndustryD1 } from "../server/industry";
 import { listSpecialTasks, parseSpecialResult, saveSpecialResult, shotFile, type SpecialD1 } from "../server/special-auto";
-import { ACCOUNTS_KEY, claimComplaints, parseAccounts, parseComplaintResult, saveComplaintResult } from "../server/special-complaints";
+import { ACCOUNTS_KEY, claimComplaints, complaintQueue, parseAccounts, parseComplaintResult, saveComplaintResult } from "../server/special-complaints";
 import { withD1Retry } from "./d1-retry";
 
 type IngestEnv = Omit<AgentReachEnv, "AI"> & {
@@ -258,6 +258,9 @@ export default {
     if (path === "/special/tasks" && request.method === "GET") {
       const limit = Math.min(250, Math.max(1, Number(new URL(request.url).searchParams.get("limit")) || 40));
       return Response.json({ tasks: await listSpecialTasks(env.HYPERDRIVE as unknown as SpecialD1, limit) });
+    }
+    if (path === "/special/complaints" && request.method === "GET") {
+      return Response.json(await complaintQueue(env.HYPERDRIVE as unknown as SpecialD1));
     }
     if (path === "/special/complaints" && request.method === "POST") {
       // The Mac reports which complaint accounts are signed in and takes confirmed complaints for those only.

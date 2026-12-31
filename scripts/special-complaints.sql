@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS specialComplaints (
   postKey TEXT NOT NULL,          -- one post, whatever link or topic it was filed under
   url TEXT NOT NULL,
   platform TEXT NOT NULL,
-  state TEXT NOT NULL,            -- suggested / clear / dismissed / queued / running / done / failed
+  state TEXT NOT NULL,            -- suggested / clear / dismissed / queued / running / done / failed / limited
   round INTEGER NOT NULL DEFAULT 1,
   category TEXT,
   basis TEXT,                     -- the words in the post that break the rule

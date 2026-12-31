@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { SpecialD1 } from "./special-auto";
 import {
-  claimComplaints, confirmComplaints, DAILY_LIMIT, dismissComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS,
+  claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS,
   reviewNewPosts, saveComplaintResult, STALE_CLAIM_MS, type Reviewer,
 } from "./special-complaints";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
@@ -14,6 +14,7 @@ const item = (seq: number) => ({ seq, category: "abuse" as const, statement: "�
 function makeDb() {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync("scripts/special-topics.sql", "utf8"));
+  db.exec("CREATE TABLE sysConfigs (configKey TEXT PRIMARY KEY, configValue TEXT)");
   db.exec("CREATE TABLE monitor_articles (id INTEGER PRIMARY KEY, url TEXT, title TEXT, contentMd TEXT, createdAt INTEGER)");
   db.exec(readFileSync("scripts/special-topics-auto.sql", "utf8"));
   db.exec(readFileSync("scripts/special-complaints.sql", "utf8"));
@@ -91,7 +92,7 @@ describe("complaints", () => {
     const done = { id: t.id, status: "done" as const, note: "", shot: true };
     expect(await saveComplaintResult(client, done, "202612311200-aaaaaaaaaaaaaaaaaaaaaaaa.jpg", NOW)).toEqual({ updated: 1 });
     expect(await saveComplaintResult(client, done, null, NOW)).toEqual({ updated: 0 });
-    expect(rows("SELECT complained, complaintCount c, note FROM specialEntries")).toEqual(Array(2).fill({ complained: 1, c: 1, note: "12-31 12:00 微博投诉（辱骂攻击）已受理" }));
+    expect(rows("SELECT complained, complaintCount c, note FROM specialEntries")).toEqual(Array(2).fill({ complained: 1, c: 1, note: "12-31 12:00 微博投诉（辱骂攻击）已提交" }));
     expect(rows("SELECT complainedTotal t FROM specialTopics ORDER BY slug")).toEqual([{ t: 6 }, { t: null }]);
     expect(Array.from((await latestComplaints(client)).values())[0]).toMatchObject({ state: "done", receipt: "/api/special/shot/202612311200-aaaaaaaaaaaaaaaaaaaaaaaa.jpg" });
     // 再投诉: not within three days, then as a second round.
@@ -139,6 +140,25 @@ describe("complaints", () => {
     const [t] = await claimComplaints(client, ["微博"], 5, NOW);
     await saveComplaintResult(client, { id: t.id, status: "gone", note: "", shot: false }, null, NOW);
     expect(rows("SELECT linkStatus s, complained c FROM specialEntries ORDER BY seq")).toEqual([{ s: "valid", c: 0 }, { s: "dead", c: 0 }]);
+  });
+
+  it("keeps an already restricted post out of the complaint count", async () => {
+    const { client, entry, rows } = makeDb();
+    entry("a", 1, 1);
+    await confirmComplaints(client, "a", [item(1)], "管理员", NOW);
+    expect(await complaintQueue(client)).toEqual({ queued: { 微博: 1 }, accounts: {} });
+    const [t] = await claimComplaints(client, ["微博"], 5, NOW);
+    await saveComplaintResult(client, { id: t.id, status: "limited", note: "微博已限制展示", shot: false }, null, NOW);
+    expect(rows("SELECT state, error FROM specialComplaints")).toEqual([{ state: "limited", error: "微博已限制展示" }]);
+    expect(rows("SELECT linkStatus s, complained c FROM specialEntries")).toEqual([{ s: "valid", c: 0 }]);
+  });
+
+  it("refuses a reason the platform has no fitting category for", async () => {
+    const { client, entry } = makeDb();
+    entry("a", 1, 1);
+    entry("a", 2, 2, { platform: "头条", url: "https://www.toutiao.com/w/1884014131490954/" });
+    const res = await confirmComplaints(client, "a", [1, 2].map(seq => ({ ...item(seq), category: "false" as const })), "管理员", NOW);
+    expect(res).toEqual({ queued: 1, refused: [{ seq: 1, reason: "微博不支持自动投诉不实信息" }] });
   });
 
   it("checks what the Mac sends", () => {

@@ -10,6 +10,8 @@ const stamp = (ms: number) => new Date(ms + BJ).toISOString().slice(5, 16).repla
 export const COMPLAINT_PLATFORMS = ["微博", "头条"] as const;
 export const COMPLAINT_CATEGORIES = { abuse: "辱骂攻击", privacy: "泄露隐私", impersonation: "冒充仿冒", scam: "诈骗引流", false: "不实信息" } as const;
 export type ComplaintCategory = keyof typeof COMPLAINT_CATEGORIES;
+/** 微博 asks for real-name authorization before 不实信息, and has no category for mere impersonation. */
+export const UNSUPPORTED: Record<string, ComplaintCategory[]> = { 微博: ["false", "impersonation"] };
 const isCategory = (v: unknown): v is ComplaintCategory => typeof v === "string" && v in COMPLAINT_CATEGORIES;
 
 export const MAX_PER_CONFIRM = 20;
@@ -58,7 +60,8 @@ export function parseReviews(raw: string, posts: ReviewPost[]): Review[] {
     if (!post) continue;
     const basis = typeof r.basis === "string" ? r.basis.trim().slice(0, 200) : "";
     const statement = typeof r.statement === "string" ? r.statement.trim().slice(0, 200) : "";
-    const real = isCategory(r.category) && r.category !== "false" && squash(basis).length >= 2 && squash(post.text).includes(squash(basis)) && statement.length >= 8;
+    const real = isCategory(r.category) && r.category !== "false" && squash(basis).length >= 2 && squash(post.text).includes(squash(basis)) && statement.length >= 8
+      && !UNSUPPORTED[post.platform]?.includes(r.category);
     out.set(post.i, real ? { i: post.i, category: r.category as ComplaintCategory, basis, statement } : { i: post.i, category: null, basis: "", statement: "" });
   }
   return Array.from(out.values());
@@ -161,6 +164,7 @@ export async function confirmComplaints(client: SpecialD1, slug: string, items: 
     if (r.linkStatus === "dead") { no("链接已失效"); continue; }
     const statement = item.statement.trim();
     if (!isCategory(item.category) || statement.length < 8 || statement.length > 200) { no("说明需要 8–200 字"); continue; }
+    if (UNSUPPORTED[r.platform]?.includes(item.category)) { no(`${r.platform}不支持自动投诉${COMPLAINT_CATEGORIES[item.category]}`); continue; }
     const key = postKey(r.url)!;
     const last = await client.prepare("SELECT submittedAt FROM specialComplaints WHERE postKey = ? AND state = 'done' ORDER BY submittedAt DESC LIMIT 1").bind(key).first<{ submittedAt: number }>();
     if (last && now - Number(last.submittedAt) < REPEAT_AFTER_MS) { no("3 天内已投诉过"); continue; }
@@ -212,13 +216,14 @@ export async function claimComplaints(client: SpecialD1, platforms: string[], li
 /**
  * done: the platform confirmed receipt. failed: not accepted, or unclear whether it was. blocked: stopped before
  * submitting (login, captcha, rate limit), so it goes back in the queue. gone: the post no longer exists.
+ * limited: the platform has already restricted the post, nothing was submitted.
  */
-export type ComplaintResult = { id: number; status: "done" | "failed" | "blocked" | "gone"; note: string; shot: boolean };
+export type ComplaintResult = { id: number; status: "done" | "failed" | "blocked" | "gone" | "limited"; note: string; shot: boolean };
 
 export function parseComplaintResult(header: string | null): ComplaintResult {
   const v = JSON.parse(decodeURIComponent(header || "")) as Record<string, unknown>;
   if (!Number.isInteger(v.id) || Number(v.id) <= 0) throw new Error("Invalid id");
-  if (typeof v.status !== "string" || !["done", "failed", "blocked", "gone"].includes(v.status)) throw new Error("Invalid status");
+  if (typeof v.status !== "string" || !["done", "failed", "blocked", "gone", "limited"].includes(v.status)) throw new Error("Invalid status");
   return { id: Number(v.id), status: v.status as ComplaintResult["status"], note: typeof v.note === "string" ? v.note.slice(0, 200) : "", shot: v.shot === true };
 }
 
@@ -228,14 +233,14 @@ export async function saveComplaintResult(client: SpecialD1, r: ComplaintResult,
   // A late answer to a claim already written off as unclear still counts; a repeated one does not.
   if (!row || !["running", "failed"].includes(row.state)) return { updated: 0 };
   const receipt = file ? `/api/special/shot/${file}` : null;
-  const next = { done: "done", failed: "failed", blocked: "queued", gone: "dismissed" }[r.status];
+  const next = { done: "done", failed: "failed", blocked: "queued", gone: "dismissed", limited: "limited" }[r.status];
   const stmts = [client.prepare(`UPDATE specialComplaints SET state = ?, error = ?, receipt = COALESCE(?, receipt), submittedAt = CASE WHEN ? = 'done' THEN ? ELSE submittedAt END,
       claimedAt = CASE WHEN ? = 'blocked' THEN NULL ELSE claimedAt END, updatedAt = ? WHERE id = ? AND state = ?`)
     .bind(next, r.status === "done" ? null : r.note || null, receipt, r.status, now, r.status, now, r.id, row.state)];
   if (r.status === "done" || r.status === "gone") {
     const all = await client.prepare("SELECT topicSlug, seq, url FROM specialEntries WHERE platform = ? AND url IS NOT NULL").bind(row.platform).all<{ topicSlug: string; seq: number; url: string }>();
     const same = all.results.filter(e => postKey(e.url) === row.postKey);
-    const line = `${stamp(now)} ${row.platform}投诉（${COMPLAINT_CATEGORIES[row.category] ?? row.category}）已受理`;
+    const line = `${stamp(now)} ${row.platform}投诉（${COMPLAINT_CATEGORIES[row.category] ?? row.category}）已提交`;
     for (const e of same) {
       stmts.push(r.status === "gone"
         ? client.prepare(`UPDATE specialEntries SET linkStatus = 'dead', deadFoundAt = COALESCE(deadFoundAt, ?), deadAt = COALESCE(deadAt, ?), updatedAt = ? WHERE topicSlug = ? AND seq = ?`)
@@ -248,6 +253,15 @@ export async function saveComplaintResult(client: SpecialD1, r: ComplaintResult,
   }
   await client.batch(stmts);
   return { updated: 1 };
+}
+
+/** What the Mac looks at every few minutes before it starts a browser at all. */
+export async function complaintQueue(client: SpecialD1) {
+  const [rows, accounts] = await Promise.all([
+    client.prepare("SELECT platform, COUNT(*) n FROM specialComplaints WHERE state = 'queued' GROUP BY platform").all<{ platform: string; n: number }>(),
+    client.prepare("SELECT configValue FROM sysConfigs WHERE configKey = ?").bind(ACCOUNTS_KEY).first<{ configValue: string }>(),
+  ]);
+  return { queued: Object.fromEntries(rows.results.map(r => [r.platform, Number(r.n)])), accounts: accounts ? JSON.parse(accounts.configValue) as ComplaintAccounts : {} };
 }
 
 // ─── 页面 ───

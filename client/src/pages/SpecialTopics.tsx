@@ -19,6 +19,7 @@ const TREND_LABEL: Record<string, string> = { up: "升温", down: "缓和", flat
 const SYNC_STALE_MS = 8 * 3_600_000;
 const COMPLAINT_PLATFORMS = ["微博", "头条"];
 const CATEGORIES: [string, string][] = [["abuse", "辱骂攻击"], ["privacy", "泄露隐私"], ["impersonation", "冒充仿冒"], ["scam", "诈骗引流"], ["false", "不实信息"]];
+const UNSUPPORTED: Record<string, string[]> = { 微博: ["false", "impersonation"] };
 const MAX_SELECTED = 20;
 
 const bjTime = (ms: number | null) => {
@@ -40,6 +41,7 @@ function progress(e: Entry): { key: string; label: string; tone: string } {
   if (e.complaint?.state === "suggested") return { key: "suggested", label: "待确认", tone: "text-amber-700" };
   if (inQueue(e)) return { key: "queued", label: e.complaint!.state === "running" ? "投诉中" : "排队中", tone: "" };
   if (e.complaint?.state === "failed") return { key: "failed", label: "投诉失败", tone: "text-red-600" };
+  if (e.complaint?.state === "limited") return { key: "limited", label: "已限制展示", tone: "text-green-700" };
   if (e.complained) return { key: "yes", label: e.complaintCount > 1 ? `已投诉 ${e.complaintCount} 次` : "已投诉", tone: "" };
   return { key: "no", label: "", tone: "" };
 }
@@ -451,7 +453,7 @@ function ComplaintDialog({ slug, entries, onClose, onDone }: { slug: string; ent
                 <div className="flex items-start gap-2">
                   <Select value={f.category} onValueChange={v => set(e.seq, { category: v })}>
                     <SelectTrigger className="h-9 w-[120px] shrink-0" aria-label={`违规类型 ${e.seq}`}><SelectValue placeholder="违规类型" /></SelectTrigger>
-                    <SelectContent>{CATEGORIES.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
+                    <SelectContent>{CATEGORIES.filter(([v]) => !UNSUPPORTED[e.platform]?.includes(v)).map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
                   </Select>
                   <Textarea aria-label={`投诉说明 ${e.seq}`} rows={2} maxLength={200} value={f.statement} onChange={ev => set(e.seq, { statement: ev.target.value })}
                     placeholder={f.category === "false" ? "哪句不实，依据是什么" : "哪句话违规"} className="min-w-0 flex-1" />
