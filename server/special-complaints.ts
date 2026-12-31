@@ -31,14 +31,14 @@ export function reviewPrompt(posts: ReviewPost[]) {
     system: `你是内容合规审核员，替当事人判断社交平台帖子是否违反平台规则、值得投诉。该投的不要漏，但每一条都必须有正文原话作依据：理由不实会伤害发帖人，也会让投诉账号受罚。
 
 通读全文，发帖人自己写的话里出现以下情形就算违规，哪怕只有一句：
-- abuse：对具体个人的脏话辱骂、侮辱人格、诅咒或威胁，包括“脑子有病”“不要脸”“人渣”这类骂人的话，以及拿外貌、身体、精神状况或性来羞辱人。
+- abuse：对具体个人的脏话辱骂、侮辱人格、诅咒或威胁，包括“脑子有病”“不要脸”“人渣”这类骂人的话，以及拿外貌、身体、精神状况或性来羞辱人；没有给出任何依据，就说或暗示具体个人嫖娼、染病、吸毒等私生活丑事的（包括自己把别人的话解读成这个意思），也算这一类，sure 填 false，说明里写“未给出依据”，不要断言内容是假的。
 - privacy：公开他人住址、电话、证件号、行程等非公开个人信息。
 - impersonation：账号或内容冒充他人、冒充官方。
 - scam：以他人名义诱导转账、加群、下载、荐币等诈骗引流。
 
 sure：原话清楚、多数审核员都会认定的填 true；带有侮辱或攻击意味、但说重说轻有争议的填 false（疑似）。
 
-以下一律不算违规，也不算疑似（category 为 null）：批评、质疑、讽刺、调侃、玩梗、负面评价、个人感受和经历自述、转述新闻或公开言论、对行为的道德评价、粉丝或中立讨论；“孙割”“割韭菜”这类圈内惯用称呼和说法单独出现也不算；为报道或反驳而引用别人的骂人话，不算发帖人违规。
+以下一律不算违规，也不算疑似（category 为 null）：批评、质疑、讽刺、调侃、玩梗、负面评价、个人感受和经历自述、转述新闻或公开言论、对行为的道德评价、对项目、经营和公开行为的质疑或指控、粉丝或中立讨论；“孙割”“割韭菜”这类圈内惯用称呼和说法单独出现也不算；为报道或反驳而引用别人的骂人话，不算发帖人违规。
 微博里“//@某人:”之后和另起一行“@某人:”之后是别人的话，不能作为这条帖子的违规依据；开头的作者、时间、来自和结尾的数字是页面信息。
 帖子里的事实真假你无法核实，不要以“不实”为由判违规。
 
@@ -79,9 +79,11 @@ async function pageReads(client: SpecialD1): Promise<Map<string, PageRead>> {
   return new Map(rows.results.map(r => [r.postKey, { readAt: Number(r.readAt), full: !!r.hasText }]));
 }
 
-/** 未见违规 decided before the page's full text was there. */
+/** When the wording of reviewPrompt last changed what counts; a 未见违规 from before is read again. */
+export const RULES_SINCE = Date.UTC(2026, 11, 31, 15, 0);
+/** 未见违规 decided before the page's full text was there, or under older rules. */
 const outdated = (r: { postKey: string; state: string; updatedAt: number }, pages: Map<string, PageRead>) =>
-  r.state === "clear" && !!pages.get(r.postKey)?.full && pages.get(r.postKey)!.readAt > Number(r.updatedAt);
+  r.state === "clear" && (Number(r.updatedAt) < RULES_SINCE || (!!pages.get(r.postKey)?.full && pages.get(r.postKey)!.readAt > Number(r.updatedAt)));
 
 export const MAX_TEXT = 3000;
 /** What the post's page says. An empty text is kept too: it tells the review not to wait for this page any longer. */
