@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { SpecialD1 } from "./special-auto";
 import {
-  claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS,
+  claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS,
   reviewNewPosts, saveComplaintResult, STALE_CLAIM_MS, type Reviewer,
 } from "./special-complaints";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
@@ -151,6 +151,16 @@ describe("complaints", () => {
     await saveComplaintResult(client, { id: t.id, status: "limited", note: "微博已限制展示", shot: false }, null, NOW);
     expect(rows("SELECT state, error FROM specialComplaints")).toEqual([{ state: "limited", error: "微博已限制展示" }]);
     expect(rows("SELECT linkStatus s, complained c FROM specialEntries")).toEqual([{ s: "valid", c: 0 }]);
+  });
+
+  it("remembers posts read for 再投诉 that break no rule", async () => {
+    const { client, entry, rows } = makeDb();
+    entry("a", 1, 1); entry("a", 2, 2);
+    const read: Reviewer = async posts => posts.map(p => ({ i: p.i, category: p.i === 0 ? null : "abuse" as const, basis: "", statement: p.i === 0 ? "" : "正文辱骂当事人" }));
+    const drafts = await draftComplaints(client, "a", [1, 2], read, NOW);
+    expect(drafts.filter(d => d.category)).toHaveLength(1);
+    await draftComplaints(client, "a", [1, 2], read, NOW);
+    expect(rows("SELECT state FROM specialComplaints")).toEqual([{ state: "clear" }]);
   });
 
   it("refuses a reason the platform has no fitting category for", async () => {

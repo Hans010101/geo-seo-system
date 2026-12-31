@@ -11,6 +11,8 @@ import {
   establishTopic, parseRule, parseRuleText, previewRule, ruleText, runSpecialRound, setTopicStatus, updateTopicWords, type SpecialD1, postKey,
 } from "./special-auto";
 
+import { findNewEvents, NEW_EVENTS_KEY, parseNewEvents, type BriefEventRef } from "./special-events";
+
 type D1Like = SpecialD1;
 
 async function d1(): Promise<D1Like> {
@@ -37,7 +39,31 @@ export async function runScheduledSpecialRound(now = Date.now()) {
   await touchRound(now);
   const complaints = await reviewNewPosts(client, await modelReviewer(), 48, now)
     .catch(error => ({ error: String((error as Error).message).slice(0, 200) }));
-  return { ...result, complaints };
+  const events = await refreshNewEvents(client, now).catch(error => ({ error: String((error as Error).message).slice(0, 200) }));
+  return { ...result, complaints, events };
+}
+
+/** 事件追踪 between two 早晚报: numbers of the known new events, and whatever turned up since. */
+async function refreshNewEvents(client: D1Like, now: number) {
+  const [stored, brief, model] = await Promise.all([
+    getSysConfig(NEW_EVENTS_KEY),
+    client.prepare("SELECT json_extract(data, '$.events') events FROM dailyBriefs ORDER BY generatedAt DESC LIMIT 1").first<{ events: string | null }>(),
+    getSysConfig("special_event_model"),
+  ]);
+  const refs: BriefEventRef[] = ((brief?.events ? JSON.parse(brief.events) : []) as Record<string, any>[])
+    .map(e => ({ key: String(e.key ?? ""), name: String(e.title || e.short || ""), ids: Array.isArray(e.ids) ? e.ids.map(Number) : [] }));
+  const next = await findNewEvents(client, parseNewEvents(stored), refs, async prompt => modelText(await invokeOpenRouter({
+    model: model?.trim() || COMPLAINT_MODEL, maxTokens: 3000, timeoutMs: 80_000,
+    messages: [{ role: "system", content: prompt.system }, { role: "user", content: prompt.user }],
+  }, "专项新事件")), now);
+  await setSysConfig(NEW_EVENTS_KEY, JSON.stringify(next));
+  return next.events.length;
+}
+
+type ModelResult = Awaited<ReturnType<typeof invokeOpenRouter>>;
+function modelText(result: ModelResult): string {
+  const content = result.choices?.[0]?.message?.content;
+  return typeof content === "string" ? content : Array.isArray(content) ? content.map(c => ("text" in c ? c.text : "")).join("") : "";
 }
 
 const COMPLAINT_MODEL = "anthropic/claude-sonnet-5.5";
@@ -49,8 +75,7 @@ async function modelReviewer(): Promise<Reviewer> {
       model, maxTokens: 4000, timeoutMs: 80_000,
       messages: [{ role: "system", content: prompt.system }, { role: "user", content: prompt.user }],
     }, "专项投诉核对");
-    const content = result.choices?.[0]?.message?.content;
-    return parseReviews(typeof content === "string" ? content : Array.isArray(content) ? content.map(c => ("text" in c ? c.text : "")).join("") : "", posts);
+    return parseReviews(modelText(result), posts);
   };
 }
 
@@ -82,7 +107,7 @@ export type SpecialTopic = {
   slug: string; name: string; keywords: string | null; establishedAt: number | null; status: "active" | "archived" | "setting_up";
   sheetUrl: string | null; driveUrl: string | null; screenshotsUrl: string | null;
   words: string; eventKeys: string[]; createdAt: number;
-  counts: { total: number; valid: number; dead: number; evidenced: number; complained: number; toConfirm: number };
+  counts: { total: number; valid: number; dead: number; evidenced: number; complained: number; toConfirm: number; queued: number };
   peak7d: { day: string; count: number } | null;
 };
 
@@ -134,11 +159,20 @@ export async function listSpecialTopics() {
         // 已投诉为累计口径（含再投诉）；没有累计值时退回已投诉条目数。
         complained: t.complainedTotal ?? es.filter(e => e.complained).length,
         toConfirm: es.filter(e => e.linkStatus !== "dead" && complaints.get(postKey(e.url) ?? "")?.state === "suggested").length,
+        queued: es.filter(e => ["queued", "running"].includes(complaints.get(postKey(e.url) ?? "")?.state ?? "")).length,
       },
       peak7d: peakDay(es.map(e => (e.publishedAt === null ? null : Number(e.publishedAt)))),
     };
   });
   return { topics: orderTopics(list), lastSyncAt: sync ? Number(sync) || null : null, accounts: (accounts ? JSON.parse(accounts) : {}) as ComplaintAccounts };
+}
+
+export type SpecialReview = { at: number; added: number; dead: number; total: number };
+/** 每日复查记录，最近的在前。 */
+export async function listSpecialReviews(slug: string): Promise<SpecialReview[]> {
+  const rows = await (await d1()).prepare("SELECT reviewedAt, added, newlyDead, total FROM specialReviews WHERE topicSlug = ? ORDER BY reviewedAt DESC LIMIT 30")
+    .bind(slug).all<Record<string, number | null>>();
+  return rows.results.map(r => ({ at: Number(r.reviewedAt), added: Number(r.added ?? 0), dead: Number(r.newlyDead ?? 0), total: Number(r.total ?? 0) }));
 }
 
 export async function listSpecialEntries(slug: string): Promise<SpecialEntry[]> {
@@ -167,7 +201,7 @@ export type SpecialDashboard = {
   kpis: { key: string; label: string; value: number; prev: number | null; badWhenUp: boolean }[];
   trend: { day: string; published: number; threat: number }[];
   negativeShare: number | null;
-  events: { key: string; level: string; name: string; count: number; prevCount: number | null; trend: string }[];
+  events: { key: string; level: string; name: string; count: number; prevCount: number | null; trend: string; words: string }[];
   briefId: string | null;
 };
 
@@ -176,7 +210,7 @@ export async function specialDashboard(now = Date.now()): Promise<SpecialDashboa
   const today = bjDayStart(now);
   const trendFrom = today - 14 * DAY;
   const upper = now + DAY;
-  const [counts, todayRow, trendRows, brief] = await Promise.all([
+  const [counts, todayRow, trendRows, brief, fresh] = await Promise.all([
     client.prepare(`SELECT SUM(publishedAt >= ?) week, SUM(publishedAt >= ?) day FROM monitor_articles WHERE publishedAt >= ? AND publishedAt <= ?`)
       .bind(now - 7 * DAY, now - DAY, now - 7 * DAY, upper).first<{ week: number | null; day: number | null }>(),
     client.prepare(`SELECT COUNT(*) published, SUM(relevance IN ('high','medium')) relevant, SUM(sentimentScore >= 4) positive,
@@ -189,6 +223,7 @@ export async function specialDashboard(now = Date.now()): Promise<SpecialDashboa
     client.prepare(`SELECT id, json_extract(data, '$.verdict.level') level, json_extract(data, '$.verdict.change') change,
         json_extract(data, '$.kpis') kpis, json_extract(data, '$.events') events FROM dailyBriefs ORDER BY generatedAt DESC LIMIT 1`)
       .first<{ id: string; level: string | null; change: string | null; kpis: string | null; events: string | null }>(),
+    getSysConfig(NEW_EVENTS_KEY).then(parseNewEvents),
   ]);
   const n = (v: number | null | undefined) => Number(v ?? 0);
   const prev = brief?.kpis ? (JSON.parse(brief.kpis) as Record<string, number>) : null;
@@ -215,10 +250,17 @@ export async function specialDashboard(now = Date.now()): Promise<SpecialDashboa
     ],
     trend,
     negativeShare: published ? Math.round((n(todayRow?.negative) / published) * 1000) / 10 : null,
-    events: events.slice(0, 7).map(e => ({
-      key: String(e.key ?? ""), level: String(e.level ?? ""), name: String(e.short || e.title || ""),
-      count: n(e.count), prevCount: typeof e.prevCount === "number" ? e.prevCount : null, trend: String(e.trend ?? "flat"),
-    })),
+    events: [
+      ...events.slice(0, 7).map(e => ({
+        key: String(e.key ?? ""), level: String(e.level ?? ""), name: String(e.short || e.title || ""),
+        count: n(e.count), prevCount: typeof e.prevCount === "number" ? e.prevCount : null, trend: String(e.trend ?? "flat"),
+        words: ruleText({ all: fresh.words[String(e.key ?? "")] ?? [] }),
+      })),
+      ...fresh.events.map(e => ({
+        key: e.key, level: e.level, name: e.name, count: e.count, prevCount: e.prevCount,
+        trend: e.count > e.prevCount ? "up" : e.count < e.prevCount ? "down" : "flat", words: ruleText({ all: e.all }),
+      })),
+    ].sort((a, b) => a.level.localeCompare(b.level)),
     briefId: brief?.id ?? null,
   };
 }
