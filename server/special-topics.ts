@@ -4,7 +4,7 @@
 import { getDb, getSysConfig, setSysConfig } from "./db";
 import { invokeOpenRouter } from "./openrouter-accounts";
 import {
-  ACCOUNTS_KEY, confirmComplaints, dismissComplaints, draftComplaints, latestComplaints, parseReviews, reviewNewPosts, reviewPrompt,
+  ACCOUNTS_KEY, confirmComplaints, dismissComplaints, draftComplaints, fileComplaints, latestComplaints, parseReviews, reviewNewPosts, reviewPrompt,
   type ComplaintAccounts, type ComplaintItem, type ComplaintView, type Reviewer,
 } from "./special-complaints";
 import {
@@ -91,6 +91,7 @@ export const specialAdmin = {
   setStatus: async (slug: string, status: "active" | "archived") => setTopicStatus(await d1(), slug, status),
   updateWords: async (slug: string, words: string) => updateTopicWords(await d1(), slug, parseRuleText(words)),
   draftComplaints: async (slug: string, seqs: number[]) => draftComplaints(await d1(), slug, seqs, await modelReviewer()),
+  fileComplaints: async (slug: string, by: string, seqs?: number[]) => fileComplaints(await d1(), slug, by, await modelReviewer(), seqs),
   confirmComplaints: async (slug: string, items: ComplaintItem[], by: string) => confirmComplaints(await d1(), slug, items, by),
   dismissComplaints: async (slug: string, seqs: number[]) => dismissComplaints(await d1(), slug, seqs),
 };

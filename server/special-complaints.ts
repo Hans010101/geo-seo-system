@@ -149,19 +149,22 @@ async function reviewRows(client: SpecialD1, rows: EntryRow[], review: Reviewer)
 export async function reviewNewPosts(client: SpecialD1, review: Reviewer, limit = 96, now = Date.now()) {
   const marks = COMPLAINT_PLATFORMS.map(() => "?").join(", ");
   const [rows, known, complained, pages] = await Promise.all([
-    client.prepare(`SELECT e.topicSlug, e.seq, e.title, e.platform, e.url, e.author, e.summary FROM specialEntries e
+    client.prepare(`SELECT e.topicSlug, e.seq, e.title, e.platform, e.url, e.author, e.summary, c.configKey asked FROM specialEntries e
         JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
-        WHERE e.platform IN (${marks}) AND e.linkStatus = 'valid' AND e.complained = 0 AND e.url IS NOT NULL AND e.url != ''
-        ORDER BY e.publishedAt DESC`).bind(...COMPLAINT_PLATFORMS).all<EntryRow>(),
+        LEFT JOIN sysConfigs c ON c.configKey = '${REQUEST_KEY}' || e.topicSlug
+        WHERE e.platform IN (${marks}) AND e.linkStatus = 'valid' AND (e.complained = 0 OR c.configKey IS NOT NULL) AND e.url IS NOT NULL AND e.url != ''
+        ORDER BY c.configKey IS NULL, e.publishedAt DESC`).bind(...COMPLAINT_PLATFORMS).all<EntryRow & { asked: string | null }>(),
     client.prepare("SELECT postKey, state, updatedAt FROM specialComplaints WHERE id IN (SELECT MAX(id) FROM specialComplaints GROUP BY postKey)").all<{ postKey: string; state: string; updatedAt: number }>(),
     client.prepare("SELECT DISTINCT url FROM specialEntries WHERE complained = 1 AND url IS NOT NULL").all<{ url: string }>(),
     pageReads(client),
   ]);
-  const skip = new Set<string>([...known.results.filter(r => !outdated(r, pages)).map(r => r.postKey), ...complained.results.map(r => postKey(r.url)!)]);
+  const skip = new Set<string>(known.results.filter(r => !outdated(r, pages)).map(r => r.postKey));
+  // Posts complained about before are read only where the admin pressed 再投诉.
+  const before = new Set(complained.results.map(r => postKey(r.url)!));
   const todo: EntryRow[] = [];
   for (const r of rows.results) {
     const key = postKey(r.url)!;
-    if (skip.has(key) || !pages.has(key)) continue;
+    if (skip.has(key) || !pages.has(key) || (!r.asked && before.has(key))) continue;
     skip.add(key);
     todo.push(r);
   }
@@ -199,6 +202,65 @@ export async function draftComplaints(client: SpecialD1, slug: string, seqs: num
     const v = reviews.get(r.url);
     return v ? [{ seq: Number(r.seq), category: v.category, basis: v.basis, statement: v.statement, doubtful: v.doubtful }] : [];
   });
+}
+
+// ─── 再投诉：点一次，后台处理 ───
+
+export const REQUEST_KEY = "special_file:";
+const bjDay = (ms: number) => new Date(ms + BJ).toISOString().slice(0, 10);
+
+/**
+ * One press covers every 微博/头条 post the topic holds: whatever breaks a rule, 疑似 included, is queued with the type and
+ * wording the review quoted from the post. Each call does one batch; left says how much can still be done now. Posts whose
+ * page is still to be read follow by themselves (queueRequested). A post without a violation is never filed.
+ */
+export async function fileComplaints(client: SpecialD1, slug: string, by: string, review: Reviewer, seqs?: number[], now = Date.now()) {
+  if (!seqs) await client.prepare(`INSERT INTO sysConfigs (configKey, configValue, updatedAt) VALUES (?1, ?2, ?3)
+      ON CONFLICT(configKey) DO UPDATE SET configValue = excluded.configValue, updatedAt = excluded.updatedAt`)
+    .bind(REQUEST_KEY + slug, JSON.stringify({ day: bjDay(now), by }), Math.floor(now / 1000)).run();
+  const [rows, latest, pages] = await Promise.all([
+    client.prepare(`SELECT seq, url, platform, evidenced, shotTries FROM specialEntries WHERE topicSlug = ? AND linkStatus = 'valid' AND url IS NOT NULL AND url != ''
+        AND platform IN (${COMPLAINT_PLATFORMS.map(() => "?").join(", ")}) ORDER BY publishedAt DESC`)
+      .bind(slug, ...COMPLAINT_PLATFORMS).all<{ seq: number; url: string; platform: string; evidenced: number; shotTries: number | null }>(),
+    latestComplaints(client),
+    pageReads(client),
+  ]);
+  const wanted = seqs && new Set(seqs);
+  const seen = new Set<string>();
+  const ready: ComplaintItem[] = [];
+  const unread: number[] = [];
+  let clean = 0, waiting = 0;
+  for (const r of rows.results) {
+    const key = postKey(r.url)!;
+    if ((wanted && !wanted.has(Number(r.seq))) || seen.has(key)) continue;
+    seen.add(key);
+    const c = latest.get(key);
+    if (!c || (c.state === "clear" && !pages.has(key))) {
+      if (!c && (wanted || pages.has(key))) unread.push(Number(r.seq));
+      else waiting++;
+    } else if (c.state === "clear") clean++;
+    else if (["suggested", "failed", "done"].includes(c.state) && now - (c.submittedAt ?? 0) >= REPEAT_AFTER_MS
+      && c.category && !UNSUPPORTED[r.platform]?.includes(c.category) && (c.statement ?? "").trim().length >= 8) {
+      // The picture first: a complaint may take the post down.
+      if (wanted || r.evidenced || Number(r.shotTries ?? 0) >= 3) ready.push({ seq: Number(r.seq), category: c.category, statement: c.statement! });
+      else waiting++;
+    }
+  }
+  let queued = 0;
+  if (ready.length) queued = (await confirmComplaints(client, slug, ready.slice(0, MAX_PER_CONFIRM), by, now)).queued;
+  else if (unread.length) await draftComplaints(client, slug, unread.slice(0, MAX_PER_CONFIRM), review, now);
+  // A batch just read may still have something to queue, so it counts until the next call.
+  return { queued, left: ready.length ? ready.length - Math.min(ready.length, MAX_PER_CONFIRM) + unread.length : unread.length, clean, waiting };
+}
+
+/** What the review found after 再投诉 was pressed, for the posts the topic held that day. */
+export async function queueRequested(client: SpecialD1, now = Date.now()) {
+  const from = `FROM specialEntries e JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active' JOIN sysConfigs c ON c.configKey = '${REQUEST_KEY}' || e.topicSlug
+      WHERE e.url = specialComplaints.url AND e.linkStatus = 'valid' AND (e.evidenced = 1 OR e.shotTries >= 3) AND COALESCE(e.firstSeenDate, '') <= json_extract(c.configValue, '$.day')`;
+  const res = await client.prepare(`UPDATE specialComplaints SET state = 'queued', confirmedAt = ?1, updatedAt = ?1,
+      confirmedBy = (SELECT json_extract(c.configValue, '$.by') ${from} LIMIT 1), round = (SELECT MAX(COALESCE(e.complaintCount, 0)) + 1 ${from})
+      WHERE state = 'suggested' AND length(COALESCE(statement, '')) >= 8 AND EXISTS (SELECT 1 ${from})`).bind(now).run();
+  return Number(res.meta?.changes ?? 0);
 }
 
 // ─── 确认与撤回 ───
@@ -323,6 +385,7 @@ export async function queueNewViolations(client: SpecialD1, now = Date.now()) {
 /** What the Mac looks at every few minutes before it starts a browser at all. */
 export async function complaintQueue(client: SpecialD1, now = Date.now()) {
   await queueNewViolations(client, now);
+  await queueRequested(client, now);
   const [rows, accounts] = await Promise.all([
     client.prepare("SELECT platform, COUNT(*) n FROM specialComplaints WHERE state = 'queued' GROUP BY platform").all<{ platform: string; n: number }>(),
     client.prepare("SELECT configValue FROM sysConfigs WHERE configKey = ?").bind(ACCOUNTS_KEY).first<{ configValue: string }>(),

@@ -3275,7 +3275,12 @@ const specialRouter = router({
     const { specialAdmin } = await import("./special-topics");
     return specialAdmin.draftComplaints(input.slug, input.seqs);
   }),
-  // Old posts and repeats enter the submission queue only here: an admin confirms each with its reason.
+  // 再投诉: the whole topic, or the ticked posts; one batch per call.
+  fileComplaints: adminProcedure.input(z.object({ slug: z.string().max(80), seqs: complaintSelection.shape.seqs.optional() })).mutation(async ({ input, ctx }) => {
+    const { specialAdmin } = await import("./special-topics");
+    return specialAdmin.fileComplaints(input.slug, ctx.user.name || ctx.user.email || String(ctx.user.id), input.seqs);
+  }),
+  // A single post with the admin's own reason.
   confirmComplaints: adminProcedure
     .input(z.object({
       slug: z.string().max(80),
