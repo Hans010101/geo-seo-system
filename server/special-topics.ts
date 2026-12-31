@@ -8,7 +8,7 @@ import {
   type ComplaintAccounts, type ComplaintItem, type ComplaintView, type Reviewer,
 } from "./special-complaints";
 import {
-  establishTopic, parseRule, parseRuleText, previewRule, ruleText, runSpecialRound, setTopicStatus, updateTopicWords, type SpecialD1, postKey,
+  establishTopic, matchesRule, parseRule, parseRuleText, previewRule, ruleText, runSpecialRound, setTopicStatus, updateTopicWords, type RuleArticle, type SpecialD1, postKey,
 } from "./special-auto";
 
 import { findNewEvents, NEW_EVENTS_KEY, parseNewEvents, type BriefEventRef } from "./special-events";
@@ -197,17 +197,47 @@ export async function listSpecialEntries(slug: string): Promise<SpecialEntry[]> 
 // 相关 = 今日 + 重点(高+中)；正面/负面 = 今日情感 4–5 / 1–2 分；中/高威胁 = 今日对应威胁。上期取最新一期早晚报。
 
 type EventCard = SpecialDashboard["events"][number];
-type RunningTopic = { name: string; eventKeys: string | null; n: number | null; prev: number | null };
+/** days: posts of the last three days, newest first; on: the event has a running topic. */
+export type BoardEvent = EventCard & { days?: number[]; on?: boolean };
+type RunningTopic = { name: string; eventKeys: string | null; n: number | null; prev: number | null; older: number | null };
 
-/** An event that was taken up stays on the board until its topic is archived, also when the briefs stop mentioning it. */
-export function withRunningTopics(cards: EventCard[], topics: RunningTopic[]): EventCard[] {
+const topicKeys = (t: RunningTopic): string[] => (t.eventKeys ? JSON.parse(t.eventKeys) : []);
+
+/** An event that was taken up competes for a place also when the briefs stop mentioning it. */
+export function withRunningTopics(cards: BoardEvent[], topics: RunningTopic[]): BoardEvent[] {
   const shown = new Set(cards.map(c => c.key));
-  return [...cards, ...topics.flatMap(t => {
-    const keys = t.eventKeys ? (JSON.parse(t.eventKeys) as string[]) : [];
+  const running = new Set(topics.flatMap(topicKeys));
+  return [...cards.map(c => ({ ...c, on: running.has(c.key) })), ...topics.flatMap(t => {
+    const keys = topicKeys(t);
     if (!keys.length || keys.some(k => shown.has(k))) return [];
     const count = Number(t.n ?? 0), prevCount = Number(t.prev ?? 0);
-    return [{ key: keys[0], level: "", name: t.name, count, prevCount, trend: count > prevCount ? "up" : count < prevCount ? "down" : "flat", words: "" }];
+    return [{ key: keys[0], level: "", name: t.name, count, prevCount, trend: count > prevCount ? "up" : count < prevCount ? "down" : "flat", words: "",
+      days: [count, prevCount, Number(t.older ?? 0)], on: true }];
   })];
+}
+
+const BOARD_MAX = 6;
+const BOARD_MIN = 3;
+
+/** 事件追踪 shows the 6 that matter most. Ended events go; so do those falling two days in a row, unless P1 or needed to fill 3 places. Topics keep being monitored either way. */
+export function pickBoardEvents(cards: BoardEvent[]): EventCard[] {
+  const rank = (a: BoardEvent, b: BoardEvent) =>
+    (a.level || "P3").localeCompare(b.level || "P3") || Number(!!b.on) - Number(!!a.on) || b.count - a.count;
+  const live = cards.filter(c => c.count > 0 && c.trend !== "closed").sort(rank);
+  const falling = (c: BoardEvent) => {
+    const [today, yesterday, before] = c.days ?? [];
+    return c.level !== "P1" && c.count <= (c.prevCount ?? 0) && before !== undefined && today < yesterday && yesterday < before;
+  };
+  const steady = live.filter(c => !falling(c));
+  const chosen = [...steady, ...live.filter(falling).slice(0, Math.max(0, BOARD_MIN - steady.length))].slice(0, BOARD_MAX);
+  return chosen.map(({ days: _days, on: _on, ...card }) => card);
+}
+
+/** Two briefs make a day; without six of them there is no two-day comparison. */
+export function briefDays(briefs: { key?: string; count?: number }[][], key: string): number[] | undefined {
+  if (briefs.length < 6) return undefined;
+  const count = (i: number) => Number(briefs[i].find(e => e.key === key)?.count ?? 0);
+  return [0, 2, 4].map(i => count(i) + count(i + 1));
 }
 
 export type SpecialDashboard = {
@@ -224,7 +254,7 @@ export async function specialDashboard(now = Date.now()): Promise<SpecialDashboa
   const today = bjDayStart(now);
   const trendFrom = today - 14 * DAY;
   const upper = now + DAY;
-  const [counts, todayRow, trendRows, brief, fresh, running] = await Promise.all([
+  const [counts, todayRow, trendRows, briefs, fresh, running] = await Promise.all([
     client.prepare(`SELECT SUM(publishedAt >= ?) week, SUM(publishedAt >= ?) day FROM monitor_articles WHERE publishedAt >= ? AND publishedAt <= ?`)
       .bind(now - 7 * DAY, now - DAY, now - 7 * DAY, upper).first<{ week: number | null; day: number | null }>(),
     client.prepare(`SELECT COUNT(*) published, SUM(relevance IN ('high','medium')) relevant, SUM(sentimentScore >= 4) positive,
@@ -235,13 +265,20 @@ export async function specialDashboard(now = Date.now()): Promise<SpecialDashboa
       FROM monitor_articles WHERE publishedAt >= ? AND publishedAt <= ? GROUP BY d`).bind(trendFrom, upper)
       .all<{ d: string; n: number; t: number | null }>(),
     client.prepare(`SELECT id, json_extract(data, '$.verdict.level') level, json_extract(data, '$.verdict.change') change,
-        json_extract(data, '$.kpis') kpis, json_extract(data, '$.events') events FROM dailyBriefs ORDER BY generatedAt DESC LIMIT 1`)
-      .first<{ id: string; level: string | null; change: string | null; kpis: string | null; events: string | null }>(),
+        json_extract(data, '$.kpis') kpis, json_extract(data, '$.events') events FROM dailyBriefs ORDER BY generatedAt DESC LIMIT 6`)
+      .all<{ id: string; level: string | null; change: string | null; kpis: string | null; events: string | null }>(),
     getSysConfig(NEW_EVENTS_KEY).then(parseNewEvents),
-    client.prepare(`SELECT t.name, t.eventKeys, SUM(e.publishedAt > ?1) n, SUM(e.publishedAt > ?2 AND e.publishedAt <= ?1) prev FROM specialTopics t
+    client.prepare(`SELECT t.name, t.eventKeys, SUM(e.publishedAt > ?1) n, SUM(e.publishedAt > ?2 AND e.publishedAt <= ?1) prev,
+        SUM(e.publishedAt > ?3 AND e.publishedAt <= ?2) older FROM specialTopics t
       LEFT JOIN specialEntries e ON e.topicSlug = t.slug WHERE t.status = 'active' GROUP BY t.slug ORDER BY COALESCE(t.establishedAt, t.createdAt) DESC`)
-      .bind(now - DAY, now - 2 * DAY).all<RunningTopic>(),
+      .bind(now - DAY, now - 2 * DAY, now - 3 * DAY).all<RunningTopic>(),
   ]);
+  // The new events carry two days; the third is only needed to see whether a falling one keeps falling.
+  const older = fresh.events.some(e => e.count < e.prevCount)
+    ? (await client.prepare(`SELECT title, substr(contentMd, 1, 300) content, relevance, sentimentScore sentiment FROM monitor_articles
+        WHERE publishedAt > ? AND publishedAt <= ? AND relevance IN ('high', 'medium', 'low')`).bind(now - 3 * DAY, now - 2 * DAY).all<RuleArticle>()).results
+    : null;
+  const brief = briefs.results[0] ?? null;
   const n = (v: number | null | undefined) => Number(v ?? 0);
   const prev = brief?.kpis ? (JSON.parse(brief.kpis) as Record<string, number>) : null;
   const p = (k: string) => (prev && typeof prev[k] === "number" ? prev[k] : null);
@@ -252,7 +289,8 @@ export async function specialDashboard(now = Date.now()): Promise<SpecialDashboa
     return { day, published: n(r?.n), threat: n(r?.t) };
   });
   const published = n(todayRow?.published);
-  const events = brief?.events ? (JSON.parse(brief.events) as Record<string, any>[]) : [];
+  const history = briefs.results.map(b => (b.events ? (JSON.parse(b.events) as Record<string, any>[]) : []));
+  const events = history[0] ?? [];
   return {
     verdict: brief?.level ? { level: brief.level, change: brief.change || "" } : null,
     kpis: [
@@ -267,17 +305,18 @@ export async function specialDashboard(now = Date.now()): Promise<SpecialDashboa
     ],
     trend,
     negativeShare: published ? Math.round((n(todayRow?.negative) / published) * 1000) / 10 : null,
-    events: withRunningTopics([
-      ...events.slice(0, 7).map(e => ({
+    events: pickBoardEvents(withRunningTopics([
+      ...events.map(e => ({
         key: String(e.key ?? ""), level: String(e.level ?? ""), name: String(e.short || e.title || ""),
         count: n(e.count), prevCount: typeof e.prevCount === "number" ? e.prevCount : null, trend: String(e.trend ?? "flat"),
-        words: ruleText({ all: fresh.words[String(e.key ?? "")] ?? [] }),
+        words: ruleText({ all: fresh.words[String(e.key ?? "")] ?? [] }), days: e.key ? briefDays(history, String(e.key)) : undefined,
       })),
       ...fresh.events.map(e => ({
         key: e.key, level: e.level, name: e.name, count: e.count, prevCount: e.prevCount,
         trend: e.count > e.prevCount ? "up" : e.count < e.prevCount ? "down" : "flat", words: ruleText({ all: e.all }),
+        days: older ? [e.count, e.prevCount, older.filter(a => matchesRule({ all: e.all }, a)).length] : undefined,
       })),
-    ].sort((a, b) => a.level.localeCompare(b.level)), running.results),
+    ], running.results)),
     briefId: brief?.id ?? null,
   };
 }
