@@ -3249,6 +3249,10 @@ const specialRouter = router({
     const { listSpecialEntries } = await import("./special-topics");
     return listSpecialEntries(input.slug);
   }),
+  reviews: protectedProcedure.input(z.object({ slug: z.string().max(80) })).query(async ({ input }) => {
+    const { listSpecialReviews } = await import("./special-topics");
+    return listSpecialReviews(input.slug);
+  }),
   preview: adminProcedure.input(z.object({ words: specialWords, slug: z.string().max(80).optional() })).query(async ({ input }) => {
     const { specialAdmin } = await import("./special-topics");
     return specialAdmin.preview(input.words, input.slug);

@@ -137,10 +137,18 @@ const entryRows = async (client: SpecialD1, slug: string, seqs: number[]) =>
     WHERE topicSlug = ? AND seq IN (${seqs.map(() => "?").join(", ")})`).bind(slug, ...seqs)
     .all<EntryRow & { linkStatus: string; complaintCount: number }>()).results;
 
-/** Drafts for posts the admin picked by hand (第一次投诉没有建议的，或再投诉)。Writes nothing. */
-export async function draftComplaints(client: SpecialD1, slug: string, seqs: number[], review: Reviewer) {
+/**
+ * Drafts for posts the admin picked by hand (第一次投诉没有建议的，或再投诉)。Posts without a violation are remembered as clear,
+ * so 再投诉 moves on to the next ones instead of reading the same posts again.
+ */
+export async function draftComplaints(client: SpecialD1, slug: string, seqs: number[], review: Reviewer, now = Date.now()) {
   const rows = (await entryRows(client, slug, seqs.slice(0, MAX_PER_CONFIRM))).filter(r => r.url);
   const reviews = rows.length ? await reviewRows(client, rows, review) : new Map<string, Review>();
+  const clear = rows.filter(r => reviews.has(r.url) && !reviews.get(r.url)!.category);
+  if (clear.length) {
+    await client.batch(clear.map(r => client.prepare(`INSERT INTO specialComplaints (postKey, url, platform, state, createdAt, updatedAt)
+      SELECT ?1, ?2, ?3, 'clear', ?4, ?4 WHERE NOT EXISTS (SELECT 1 FROM specialComplaints WHERE postKey = ?1)`).bind(postKey(r.url), r.url, r.platform, now)));
+  }
   return rows.flatMap(r => {
     const v = reviews.get(r.url);
     return v ? [{ seq: Number(r.seq), category: v.category, basis: v.basis, statement: v.statement }] : [];
