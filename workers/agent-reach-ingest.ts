@@ -263,7 +263,7 @@ export default {
       return Response.json(await complaintQueue(env.HYPERDRIVE as unknown as SpecialD1));
     }
     if (path === "/special/complaints" && request.method === "POST") {
-      // The Mac reports which complaint accounts are signed in and takes confirmed complaints for those only.
+      // The Mac reports which complaint accounts are signed in and takes queued complaints for those only.
       let body: { accounts?: unknown; limit?: unknown };
       try { body = (await readJson(request, 4_000)) as typeof body; }
       catch (e) { return Response.json({ error: String((e as Error).message).slice(0, 160) }, { status: 400 }); }

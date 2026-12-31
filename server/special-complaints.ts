@@ -1,5 +1,5 @@
-// 专项处置投诉：模型逐条核对原文并起草说明 → 管理员在页面确认 → 本机 complaint.py 提交 → 结果写回台账。
-// 没有管理员确认的条目永远不会进入提交队列。
+// 专项处置投诉：模型逐条核对原文并起草说明 → 排队 → 本机 complaint.py 提交 → 结果写回台账。
+// 新收录、核对出违规且已截图的帖子自动排队（用户 2026-12-31 要求）；旧帖和再投诉仍要管理员在页面确认。
 import { postKey, type SpecialD1 } from "./special-auto";
 
 const DAY = 86_400_000;
@@ -203,7 +203,7 @@ export async function dismissComplaints(client: SpecialD1, slug: string, seqs: n
 
 export type ComplaintTask = { id: number; url: string; platform: string; category: ComplaintCategory; statement: string };
 
-/** Hands confirmed complaints to the Mac, oldest first, within each platform's daily limit. */
+/** Hands queued complaints to the Mac, oldest first, within each platform's daily limit. */
 export async function claimComplaints(client: SpecialD1, platforms: string[], limit: number, now = Date.now()): Promise<ComplaintTask[]> {
   await client.prepare("UPDATE specialComplaints SET state = 'failed', error = '提交结果不明', updatedAt = ? WHERE state = 'running' AND claimedAt < ?").bind(now, now - STALE_CLAIM_MS).run();
   const today = Math.floor((now + BJ) / DAY) * DAY - BJ;
@@ -263,8 +263,20 @@ export async function saveComplaintResult(client: SpecialD1, r: ComplaintResult,
   return { updated: 1 };
 }
 
+/** Posts filed today or yesterday count as new. */
+const NEW_FOR = DAY;
+/** New posts with a violation the model quoted go straight to the queue, but only once their screenshot is kept: a complaint may take the post down. */
+export async function queueNewViolations(client: SpecialD1, now = Date.now()) {
+  const res = await client.prepare(`UPDATE specialComplaints SET state = 'queued', confirmedBy = 'auto', confirmedAt = ?1, updatedAt = ?1
+      WHERE state = 'suggested' AND length(COALESCE(statement, '')) >= 8 AND EXISTS (SELECT 1 FROM specialEntries e JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
+        WHERE e.url = specialComplaints.url AND e.evidenced = 1 AND e.linkStatus = 'valid' AND e.complained = 0 AND e.firstSeenDate >= ?2)`)
+    .bind(now, new Date(now + BJ - NEW_FOR).toISOString().slice(0, 10)).run();
+  return Number(res.meta?.changes ?? 0);
+}
+
 /** What the Mac looks at every few minutes before it starts a browser at all. */
-export async function complaintQueue(client: SpecialD1) {
+export async function complaintQueue(client: SpecialD1, now = Date.now()) {
+  await queueNewViolations(client, now);
   const [rows, accounts] = await Promise.all([
     client.prepare("SELECT platform, COUNT(*) n FROM specialComplaints WHERE state = 'queued' GROUP BY platform").all<{ platform: string; n: number }>(),
     client.prepare("SELECT configValue FROM sysConfigs WHERE configKey = ?").bind(ACCOUNTS_KEY).first<{ configValue: string }>(),
