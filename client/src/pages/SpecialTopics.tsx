@@ -19,8 +19,8 @@ const CORE_PLATFORMS = ["X", "微博", "头条", "微信公众号", "币安广�
 const TREND_LABEL: Record<string, string> = { up: "升温", down: "缓和", flat: "持平", new: "新增", closed: "平息" };
 const SYNC_STALE_MS = 8 * 3_600_000;
 const COMPLAINT_PLATFORMS = ["微博", "头条"];
-const CATEGORIES: [string, string][] = [["abuse", "辱骂攻击"], ["privacy", "泄露隐私"], ["impersonation", "冒充仿冒"], ["scam", "诈骗引流"], ["false", "不实信息"]];
-const UNSUPPORTED: Record<string, string[]> = { 微博: ["false", "impersonation"] };
+const CATEGORIES: [string, string][] = [["abuse", "辱骂攻击"], ["privacy", "泄露隐私"], ["impersonation", "冒充仿冒"], ["scam", "诈骗引流"], ["rude", "不友善言论"], ["vulgar", "低俗内容"], ["clickbait", "标题党夸大"], ["divert", "蹭热点引流"], ["gender", "挑动性别对立"], ["ai", "未标AI生成"], ["false", "不实信息"]];
+const UNSUPPORTED: Record<string, string[]> = { 微博: ["false", "impersonation", "clickbait", "gender"] };
 const MAX_SELECTED = 20;
 
 const bjTime = (ms: number | null) => {

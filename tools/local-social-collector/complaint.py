@@ -119,8 +119,10 @@ def status(_args):
 
 # ---------------------------------------------------------------- forms
 # Our reasons → the platform's own category that truly fits. A reason without one is refused on the page already.
-WEIBO_REASON = {"abuse": ("6", "604"), "privacy": ("15", "1514"), "scam": ("49", "4904")}  # 人身攻击·侮辱谩骂 / 违法信息·开盒挂人 / 诈骗信息·其他诈骗
-TOUTIAO_REASON = {"abuse": "网络暴力", "false": "与事实不符"}  # anything else goes under 其他问题 with the statement
+WEIBO_REASON = {"abuse": ("6", "604"), "privacy": ("15", "1514"), "scam": ("49", "4904"),  # 人身攻击·侮辱谩骂 / 违法信息·开盒挂人 / 诈骗信息·其他诈骗
+                "rude": ("6", "603"), "vulgar": ("2", "202"), "clickbait": ("46", "4601"),  # 不友善言论 / 低俗信息 / 标题党、带节奏
+                "divert": ("55", "5506"), "gender": ("45", "4502"), "ai": ("54", "5401")}  # 违规导流 / 挑动性别对立 / 未添加AI标识
+TOUTIAO_REASON = {"abuse": "网络暴力", "false": "与事实不符", "vulgar": "低俗", "clickbait": "标题夸张", "divert": "广告"}  # anything else goes under 其他问题 with the statement
 SUBMIT_WAIT = 12_000
 
 

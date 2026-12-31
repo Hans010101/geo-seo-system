@@ -55,7 +55,7 @@ describe("reading a post", () => {
   });
   it("drops an invented quote, an unknown reason, and a claim of falsehood it cannot check", () => {
     expect(say([{ i: 1, category: "abuse", basis: "孙割是人渣", statement: "正文用脏话辱骂他人" }])[0].category).toBeNull();
-    expect(say([{ i: 0, category: "rude", basis: "傻X", statement: "正文用脏话辱骂他人" }])[0].category).toBeNull();
+    expect(say([{ i: 0, category: "bogus", basis: "傻X", statement: "正文用脏话辱骂他人" }])[0].category).toBeNull();
     expect(say([{ i: 0, category: "false", basis: "傻X", statement: "与事实不符请处理" }])[0].category).toBeNull();
   });
   it("does not blame a repost for somebody else's words", () => {
@@ -67,6 +67,13 @@ describe("reading a post", () => {
     const found = { i: 0, category: "abuse", basis: "傻X", statement: "正文用脏话辱骂他人" };
     expect(say([{ ...found, sure: true }])[0].doubtful).toBe(false);
     expect(say([found])[0].doubtful).toBe(true);
+  });
+  it("takes the other angles, but not those a platform wants a real name for", () => {
+    const judge = (platform: string, category: string) => parseReviews(JSON.stringify([{ i: 0, category, basis: "惊天大瓜", statement: "“惊天大瓜”与正文内容对不上" }]),
+      [{ i: 0, platform, author: null, text: "惊天大瓜！今天开了个会" }])[0].category;
+    expect(["rude", "vulgar", "divert", "ai"].map(c => judge("微博", c))).toEqual(["rude", "vulgar", "divert", "ai"]);
+    expect(["clickbait", "gender"].map(c => judge("微博", c))).toEqual([null, null]);
+    expect(["clickbait", "gender"].map(c => judge("头条", c))).toEqual(["clickbait", "gender"]);
   });
   it("rejects an answer that is not a list", () => expect(() => parseReviews("抱歉", posts)).toThrow());
 });
