@@ -24,7 +24,7 @@ class FakePlaywright:
 sys.modules["playwright.sync_api"].sync_playwright = FakePlaywright
 import complaint as c  # noqa: E402
 
-send = c.weibo_send
+send, toutiao = c.weibo_send, c.toutiao_send
 
 
 class Page:
@@ -110,6 +110,28 @@ def test_weibo_receipt():
         raise AssertionError(kind)
 
 
+class ToutiaoPage(SendPage):
+    """Clicking 确认 brings the given replies; the page itself never says thanks."""
+
+    def get_by_role(self, _role, name=""):
+        def click():
+            for text in self.reply:
+                self.hear(types.SimpleNamespace(url="https://www.toutiao.com/report", request=types.SimpleNamespace(method="POST"), text=lambda text=text: text))
+        return types.SimpleNamespace(click=click)
+
+
+def test_toutiao_receipt():
+    page = ToutiaoPage(['log', '{"code":0}', '{"data":7725,"err_code":0,"message":"success"}'])
+    toutiao(page, page)
+    for replies, kind in ((['{"err_code":7,"message":"操作频繁"}'], c.Refused), ([], RuntimeError)):
+        page = ToutiaoPage(replies)
+        try:
+            toutiao(page, page)
+        except kind:
+            continue
+        raise AssertionError(kind)
+
+
 def one_round(queue, tasks, statuses, hour=10, lose=()):
     """Runs one round against a fake server; returns what was delivered and whether a browser was started."""
     root = Path(tempfile.mkdtemp())
@@ -169,5 +191,6 @@ def test_rounds():
 if __name__ == "__main__":
     test_outcomes()
     test_weibo_receipt()
+    test_toutiao_receipt()
     test_rounds()
     print("ok")

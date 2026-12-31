@@ -14,6 +14,7 @@ import datetime as dt
 import fcntl
 import json
 import random
+import re
 import sys
 import time
 import urllib.parse
@@ -238,22 +239,29 @@ def toutiao_form(page, task):
 
 
 def toutiao_send(page, dialog):
+    """Toutiao's own reply decides; the page shows its thanks only for a moment, or not at all."""
     replies = []
     page.on("response", lambda r: replies.append(r) if r.request.method == "POST" and "report" in r.url and "toutiao.com" in r.url else None)
     dialog.get_by_role("button", name="确认").click()
-    try:
-        page.wait_for_function("() => /举报成功|感谢(您|你)的(举报|反馈)|已收到/.test(document.body.innerText)", timeout=SUBMIT_WAIT)
-        return
-    except Exception:
-        pass
     said = []
-    for r in replies:
-        try:
-            said.append(r.text()[:120])
-        except Exception:
-            pass
+    for _ in range(SUBMIT_WAIT // 500):
+        page.wait_for_timeout(500)
+        while replies:
+            try:
+                text = replies.pop(0).text()
+                said.append(text[:120])
+                answer = json.loads(text)
+            except Exception:
+                continue
+            if not isinstance(answer, dict) or "err_code" not in answer:
+                continue
+            if answer["err_code"] == 0 and answer.get("message") == "success":
+                return
+            raise Refused(str(answer.get("message") or f"头条返回 {answer['err_code']}")[:80])
+        if re.search("举报成功|感谢(您|你)的(举报|反馈)", page.inner_text("body")):
+            return
     log("toutiao_no_receipt", replies=said[:3])
-    raise Refused("头条没有给出受理结果")
+    raise RuntimeError("no receipt")
 
 
 def file_complaint(context, task, submit):
