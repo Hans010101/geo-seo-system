@@ -53,6 +53,18 @@ export function topicsFor<T extends { rule: SpecialRule }>(topics: T[], a: RuleA
 
 // ─── 链接与平台 ───
 
+const BASE62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+/** One 微博 post has two spellings: weibo.com/<uid>/RysHCy9tD and m.weibo.cn/detail/5382134888139585. */
+export function weiboMid(id: string): string {
+  if (/^\d{12,}$/.test(id)) return id;
+  let mid = "";
+  for (let end = id.length; end > 0; end -= 4) {
+    const part = [...id.slice(Math.max(0, end - 4), end)].reduce((n, c) => n * 62 + BASE62.indexOf(c), 0);
+    mid = (end > 4 ? String(part).padStart(7, "0") : String(part)) + mid;
+  }
+  return mid;
+}
+
 /** Same post, same key: share links of one post differ in host (m. / www.), path style and tracking parameters. */
 export function postKey(raw: string | null): string | null {
   if (!raw) return null;
@@ -60,7 +72,7 @@ export function postKey(raw: string | null): string | null {
   try { u = new URL(raw); } catch { return raw; }
   const host = u.hostname.toLowerCase().replace(/^(www|m|mobile)\./, "");
   const weibo = /weibo\.c(?:n|om)\/(?:detail|status|\d+)\/([A-Za-z0-9]+)/.exec(raw);
-  if (weibo) return `weibo:${weibo[1]}`;
+  if (weibo) return `weibo:${weiboMid(weibo[1])}`;
   const x = /(?:x|twitter)\.com\/[^/]+\/status\/(\d+)/.exec(raw);
   if (x) return `x:${x[1]}`;
   const site = host.split(".").slice(-2).join(".");
