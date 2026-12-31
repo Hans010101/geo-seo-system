@@ -12,11 +12,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { toast } from "sonner";
-import { Check, ChevronDown, Loader2, Plus, X } from "lucide-react";
+import { ChevronDown, Loader2, Plus, X } from "lucide-react";
 
 // 专项处置：系统按关键词自动收录、截图和复查；管理员可立项、归档、改关键词，并确认哪些帖子投诉。
 const CORE_PLATFORMS = ["X", "微博", "头条", "微信公众号", "币安广场", "抖音"];
-const TREND_LABEL: Record<string, string> = { up: "升温", down: "缓和", flat: "持平", new: "新增" };
+const TREND_LABEL: Record<string, string> = { up: "升温", down: "缓和", flat: "持平", new: "新增", closed: "平息" };
 const SYNC_STALE_MS = 8 * 3_600_000;
 const COMPLAINT_PLATFORMS = ["微博", "头条"];
 const CATEGORIES: [string, string][] = [["abuse", "辱骂攻击"], ["privacy", "泄露隐私"], ["impersonation", "冒充仿冒"], ["scam", "诈骗引流"], ["false", "不实信息"]];
@@ -64,7 +64,6 @@ export default function SpecialTopics() {
   const archived = useMemo(() => (data?.topics ?? []).filter(t => t.status === "archived"), [data]);
   // An archived topic stays open only while the 已归档 list is.
   const topic = visible.find(t => t.slug === active) ?? (showArchived ? archived.find(t => t.slug === active) : undefined) ?? visible[0] ?? null;
-  const established = useMemo(() => new Set((data?.topics ?? []).flatMap(t => t.eventKeys)), [data]);
   const { user } = useAuth();
   const canEdit = user?.role === "admin" || user?.role === "developer";
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -72,7 +71,7 @@ export default function SpecialTopics() {
 
   return (
     <div className="space-y-5">
-      {isLoading || !data ? <Skeleton className="h-64 w-full" /> : <Dashboard d={data.dashboard} established={established} onEstablish={canEdit ? setDraft : undefined} />}
+      {isLoading || !data ? <Skeleton className="h-64 w-full" /> : <Dashboard d={data.dashboard} topics={data.topics} canEdit={canEdit} onDraft={setDraft} />}
 
       <div className="border-t pt-4">
         <div className="flex flex-wrap items-end gap-x-1 border-b">
@@ -169,7 +168,47 @@ function TopicDialog({ draft, onClose, onDone }: { draft: Draft; onClose: () => 
   );
 }
 
-function Dashboard({ d, established, onEstablish }: { d: Overview["dashboard"]; established: Set<string>; onEstablish?: (draft: Draft) => void }) {
+/** 立项方框：勾上即立项并持续监控，取消即归档。 */
+function EstablishBox({ event, topic, canEdit, onDraft }: { event: Overview["dashboard"]["events"][number]; topic?: Topic; canEdit: boolean; onDraft: (draft: Draft) => void }) {
+  const utils = trpc.useUtils();
+  const [asking, setAsking] = useState(false);
+  const onError = (e: { message: string }) => toast.error(e.message);
+  const establish = trpc.special.establish.useMutation({
+    onError, onSuccess: async r => { await utils.special.invalidate(); toast.success(r.created ? `已立项，收录 ${r.added} 条` : "这个事件已经立过项"); },
+  });
+  const setStatus = trpc.special.setStatus.useMutation({
+    onError, onSuccess: async (_r, v) => { await utils.special.invalidate(); toast.success(v.status === "archived" ? "已取消立项" : "已恢复立项"); },
+  });
+  const on = !!topic && topic.status !== "archived";
+  const busy = establish.isPending || setStatus.isPending;
+  const toggle = () => {
+    if (on) return setAsking(true);
+    if (topic?.words) return setStatus.mutate({ slug: topic.slug, status: "active" });
+    // Without keywords nothing could be collected, so they are asked for first.
+    if (topic || !event.words) return onDraft({ slug: topic?.slug, name: topic?.name ?? event.name, words: event.words, eventKey: event.key });
+    establish.mutate({ name: event.name.slice(0, 30), words: event.words, eventKey: event.key });
+  };
+  return (
+    <>
+      {busy ? <Loader2 className="ml-auto h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
+        : <Checkbox checked={on} disabled={!canEdit} onCheckedChange={toggle} aria-label={`立项：${event.name}`} className="ml-auto" />}
+      {topic && (
+        <AlertDialog open={asking} onOpenChange={setAsking}>
+          <AlertDialogContent>
+            <AlertDialogHeader><AlertDialogTitle>取消立项并归档「{topic.name}」？</AlertDialogTitle></AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>保留</AlertDialogCancel>
+              <AlertDialogAction onClick={() => setStatus.mutate({ slug: topic.slug, status: "archived" })}>取消立项</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+    </>
+  );
+}
+
+function Dashboard({ d, topics, canEdit, onDraft }: { d: Overview["dashboard"]; topics: Topic[]; canEdit: boolean; onDraft: (draft: Draft) => void }) {
+  const topicOf = (key: string) => topics.find(t => t.status !== "archived" && t.eventKeys.includes(key)) ?? topics.find(t => t.eventKeys.includes(key));
   const max = Math.max(1, ...d.trend.map(t => t.published));
   return (
     <div className="space-y-4">
@@ -227,17 +266,14 @@ function Dashboard({ d, established, onEstablish }: { d: Overview["dashboard"]; 
           <div className="text-sm text-muted-foreground mb-2">事件追踪</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">
             {d.events.map(e => {
-              const isNew = !e.prevCount;
+              const isNew = !e.prevCount && e.count > 0 && e.trend !== "closed";
               const trend = isNew ? "new" : e.trend;
               return (
                 <div key={e.key || e.name} className="rounded-md border px-3 py-2">
                   <div className="flex items-center gap-2">
-                    <span className={`rounded px-1.5 text-xs font-semibold ${e.level === "P1" ? "bg-red-600 text-white" : e.level === "P2" ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-700"}`}>{e.level}</span>
+                    {e.level && <span className={`rounded px-1.5 text-xs font-semibold ${e.level === "P1" ? "bg-red-600 text-white" : e.level === "P2" ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-700"}`}>{e.level}</span>}
                     <span className="font-medium truncate">{e.name}</span>
-                    {established.has(e.key) && <span className="ml-auto flex items-center gap-0.5 text-xs text-muted-foreground"><Check className="h-3.5 w-3.5" />已立项</span>}
-                    {onEstablish && e.key && !established.has(e.key) && (
-                      <button onClick={() => onEstablish({ name: e.name, words: e.words, eventKey: e.key })} className="ml-auto text-xs text-muted-foreground hover:text-primary whitespace-nowrap">立项</button>
-                    )}
+                    {e.key && <EstablishBox event={e} topic={topicOf(e.key)} canEdit={canEdit} onDraft={onDraft} />}
                   </div>
                   <div className="mt-1 text-sm text-muted-foreground">
                     {e.count} 条 · 上期 {e.prevCount ?? 0} 条 · <span className={trend === "up" || trend === "new" ? "text-red-600" : ""}>{TREND_LABEL[trend] ?? trend}</span>

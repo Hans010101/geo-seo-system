@@ -233,11 +233,12 @@ export async function establishTopic(client: SpecialD1, input: { name: string; r
 }
 
 export async function setTopicStatus(client: SpecialD1, slug: string, status: "active" | "archived", now = Date.now()) {
-  // A reopened topic continues from now; the archived weeks are not pulled in afterwards.
+  // A reopened topic continues where it stopped, at most 7 days back: a short pause leaves no gap, archived weeks are not pulled in.
   const r = status === "archived"
     ? await client.prepare(`UPDATE specialTopics SET status = 'archived', updatedAt = ? WHERE slug = ?`).bind(now, slug).run()
-    : await client.prepare(`UPDATE specialTopics SET status = 'active', lastArticleId = (SELECT MAX(id) FROM monitor_articles), updatedAt = ? WHERE slug = ? AND status != 'active'`)
-      .bind(now, slug).run();
+    : await client.prepare(`UPDATE specialTopics SET status = 'active', lastArticleId = MAX(COALESCE(lastArticleId, 0),
+        COALESCE((SELECT MIN(id) - 1 FROM monitor_articles WHERE createdAt >= ?), (SELECT MAX(id) FROM monitor_articles), 0)), updatedAt = ? WHERE slug = ? AND status != 'active'`)
+      .bind(Math.floor((now - LOOKBACK_MS) / 1000), now, slug).run();
   return { changed: (r.meta?.changes ?? 0) > 0 };
 }
 

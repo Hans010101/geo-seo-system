@@ -137,13 +137,15 @@ describe("opening and closing topics", () => {
     expect(await establishTopic(t.client, input, NOW + H)).toMatchObject({ slug: first.slug, created: false });
     expect(t.rows("SELECT COUNT(*) n FROM specialEntries WHERE topicSlug = 'wx'")[0].n).toBe(0);
   });
-  it("does not pull in the archived weeks on reopening, and keeps limits when words change", async () => {
+  it("reopens without a gap but does not pull in the archived weeks, and keeps limits when words change", async () => {
     const t = makeDb();
     t.topic("image", { all: [["孙割"]], sentimentMax: 2, residual: true });
     await setTopicStatus(t.client, "image", "archived", NOW);
-    t.article("孙割");
+    t.article("孙割 一月前", { createdAt: (NOW - 30 * 24 * H) / 1000 });
+    t.article("孙割 停用期间");
     await setTopicStatus(t.client, "image", "active", NOW);
-    expect(await collectSpecialEntries(t.client, NOW)).toEqual({});
+    expect(await collectSpecialEntries(t.client, NOW)).toEqual({ image: 1 });
+    expect(t.rows("SELECT title FROM specialEntries").map((r: any) => r.title)).toEqual(["孙割 停用期间"]);
     await updateTopicWords(t.client, "image", [["孙哥"]], NOW);
     expect(JSON.parse(t.rows("SELECT rule FROM specialTopics")[0].rule)).toEqual({ all: [["孙哥"]], sentimentMax: 2, residual: true });
   });
