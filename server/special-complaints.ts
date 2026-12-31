@@ -14,6 +14,8 @@ export type ComplaintCategory = keyof typeof COMPLAINT_CATEGORIES;
 export const UNSUPPORTED: Record<string, ComplaintCategory[]> = { 微博: ["false", "impersonation"] };
 const isCategory = (v: unknown): v is ComplaintCategory => typeof v === "string" && v in COMPLAINT_CATEGORIES;
 
+/** Sent, but nobody saw the platform's answer. Set by the Mac (complaint.py) too. */
+export const UNCLEAR = "提交结果不明";
 export const MAX_PER_CONFIRM = 20;
 /** Submissions per platform and Beijing day; a burst of reports is what gets an account restricted. */
 export const DAILY_LIMIT = 20;
@@ -241,6 +243,7 @@ export async function fileComplaints(client: SpecialD1, slug: string, by: string
       if (!c && (wanted || pages.has(key))) unread.push(Number(r.seq));
       else waiting++;
     } else if (c.state === "clear") clean++;
+    else if (c.state === "failed" && c.error === UNCLEAR) continue; // it may have gone through
     else if (["suggested", "failed", "done"].includes(c.state) && now - (c.submittedAt ?? 0) >= REPEAT_AFTER_MS
       && c.category && !UNSUPPORTED[r.platform]?.includes(c.category) && (c.statement ?? "").trim().length >= 8) {
       // The picture first: a complaint may take the post down.
@@ -315,7 +318,7 @@ export type ComplaintTask = { id: number; url: string; platform: string; categor
 
 /** Hands queued complaints to the Mac, oldest first, within each platform's daily limit. */
 export async function claimComplaints(client: SpecialD1, platforms: string[], limit: number, now = Date.now()): Promise<ComplaintTask[]> {
-  await client.prepare("UPDATE specialComplaints SET state = 'failed', error = '提交结果不明', updatedAt = ? WHERE state = 'running' AND claimedAt < ?").bind(now, now - STALE_CLAIM_MS).run();
+  await client.prepare(`UPDATE specialComplaints SET state = 'failed', error = '${UNCLEAR}', updatedAt = ? WHERE state = 'running' AND claimedAt < ?`).bind(now, now - STALE_CLAIM_MS).run();
   const today = Math.floor((now + BJ) / DAY) * DAY - BJ;
   const tasks: ComplaintTask[] = [];
   for (const platform of platforms.filter(p => (COMPLAINT_PLATFORMS as readonly string[]).includes(p))) {

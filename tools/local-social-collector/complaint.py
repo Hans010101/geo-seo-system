@@ -173,12 +173,28 @@ def weibo_form(page, task):
 
 
 def weibo_send(page):
-    with page.expect_response(lambda r: "/aj/reportspam" in r.url, timeout=SUBMIT_WAIT) as reply:
-        page.locator('[node-type="subBtn"]').click()
-    answer = reply.value.json()
-    page.wait_for_timeout(2500)
-    if str(answer.get("code")) != "100000":
-        raise Refused(str(answer.get("msg") or f"微博返回 {answer.get('code')}")[:80])
+    """The receipt page decides: Weibo leaves the form at once, often before the reply itself can be read."""
+    replies = []
+    page.on("response", lambda r: replies.append(r) if "/aj/reportspam" in r.url else None)
+    page.locator('[node-type="subBtn"]').click()
+    code, message = None, ""
+    for _ in range(SUBMIT_WAIT // 500):
+        page.wait_for_timeout(500)
+        try:
+            if "投诉已提交" in page.inner_text("body", timeout=2_000):
+                return
+        except Exception:
+            pass  # between the two pages
+        while replies and code is None:
+            try:
+                answer = replies.pop(0).json()
+                code, message = str(answer.get("code")), str(answer.get("msg") or "")
+            except Exception:
+                pass
+        if code is not None and code != "100000":
+            raise Refused((message or f"微博返回 {code}")[:80])
+    if code != "100000":
+        raise RuntimeError("no receipt")
 
 
 def toutiao_form(page, task):

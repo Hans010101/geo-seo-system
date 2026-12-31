@@ -163,6 +163,16 @@ describe("one press of 再投诉", () => {
     t.run("UPDATE specialEntries SET evidenced = 0");
     expect(await press(t, reviewer(true))).toMatchObject({ queued: 0, waiting: 2 });
   });
+  it("does not send again what may have gone through", async () => {
+    const t = setup(1);
+    await press(t, reviewer(true));
+    const [task] = await claimComplaints(t.client, ["微博"], 5, NOW);
+    await saveComplaintResult(t.client, { id: task.id, status: "failed", note: "提交结果不明", shot: false }, null, NOW);
+    expect(await press(t, reviewer(true))).toMatchObject({ queued: 0 });
+    // Its receipt turns up later.
+    expect(await saveComplaintResult(t.client, { id: task.id, status: "done", note: "", shot: false }, null, NOW)).toEqual({ updated: 1 });
+    expect(states(t)[0].state).toBe("done");
+  });
   it("repeats a complaint after three days, not before", async () => {
     const t = setup(1);
     await press(t, reviewer(true));
