@@ -150,6 +150,8 @@ def test_rounds():
     # Nothing confirmed, or night: no browser at all.
     assert one_round({"queued": {}, "accounts": FRESH}, [], {})[1] is False
     assert one_round({"queued": {"微博": 1}, "accounts": FRESH}, [task(1)], {1: "done"}, hour=2)[1] is False
+    # At night the admin's own go out, automatic ones wait.
+    assert one_round({"queued": {"微博": 2}, "manual": {"微博": 1}, "accounts": FRESH}, [task(1)], {1: "done"}, hour=2)[0] == [(1, "done")]
     # A signed-out account is not looked at every ten minutes.
     out = {**FRESH, "微博": {"ok": False, "at": c_time() * 1000}}
     assert one_round({"queued": {"微博": 1}, "accounts": out}, [], {})[1] is False

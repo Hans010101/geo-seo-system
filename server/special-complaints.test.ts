@@ -107,13 +107,14 @@ describe("the full text", () => {
     expect(t.rows("SELECT text FROM specialPostTexts")).toEqual([{ text: "正文" }]);
     await expect(savePostText(t.client, { url: "javascript:1", text: "x" })).rejects.toThrow();
   });
-  it("never files a 疑似 post by itself", async () => {
+  it("files a new 疑似 post like the others once the screenshot is there", async () => {
     const t = makeDb();
     t.entry("a", 1, 1);
-    t.run("UPDATE specialEntries SET evidenced = 1, firstSeenDate = '2026-12-31'");
+    t.run("UPDATE specialEntries SET firstSeenDate = '2026-12-31'");
     await reviewNewPosts(t.client, reviewer(true, [], true), 48, NOW);
     expect(await queueNewViolations(t.client, NOW)).toBe(0);
-    expect(Array.from((await latestComplaints(t.client)).values())[0]).toMatchObject({ state: "suggested", doubtful: true });
+    t.run("UPDATE specialEntries SET evidenced = 1");
+    expect(await queueNewViolations(t.client, NOW)).toBe(1);
   });
 });
 
@@ -254,8 +255,22 @@ describe("complaints", () => {
     const [first] = await claimComplaints(client, ["微博"], 1, NOW + 100);
     await saveComplaintResult(client, { id: first.id, status: "blocked", note: "需要登录", shot: false }, null, NOW + 101);
     expect(rows(`SELECT state, error FROM specialComplaints WHERE id = ${first.id}`)).toEqual([{ state: "queued", error: "需要登录" }]);
+    client.prepare("UPDATE specialComplaints SET confirmedBy = 'auto'").run();
     expect(await claimComplaints(client, ["微博"], 99, NOW + 102)).toHaveLength(DAILY_LIMIT);
     expect(await claimComplaints(client, ["微博"], 99, NOW + 103)).toHaveLength(0);
+  });
+
+  it("sends what the admin pressed for at any hour, first and without the daily limit", async () => {
+    const { client, entry, rows, run } = makeDb();
+    const n = DAILY_LIMIT + 5;
+    for (let i = 1; i <= n; i++) entry("a", i, i);
+    for (let i = 1; i <= n; i++) await confirmComplaints(client, "a", [item(i)], "管理员", NOW + i);
+    run("UPDATE specialComplaints SET confirmedBy = 'auto' WHERE id <= 2");
+    expect(await complaintQueue(client, NOW)).toMatchObject({ queued: { 微博: n }, manual: { 微博: n - 2 } });
+    expect(await claimComplaints(client, ["微博"], 99, NOW + 100, true)).toHaveLength(n - 2);
+    expect(rows("SELECT id FROM specialComplaints WHERE state = 'queued' ORDER BY id")).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(await claimComplaints(client, ["微博"], 99, NOW + 101, true)).toEqual([]);
+    expect(await claimComplaints(client, ["微博"], 99, NOW + 102)).toHaveLength(2);
   });
 
   it("marks a claim without an answer as unclear instead of sending it again", async () => {
@@ -282,7 +297,7 @@ describe("complaints", () => {
     const { client, entry, rows } = makeDb();
     entry("a", 1, 1);
     await confirmComplaints(client, "a", [item(1)], "管理员", NOW);
-    expect(await complaintQueue(client)).toEqual({ queued: { 微博: 1 }, accounts: {} });
+    expect(await complaintQueue(client)).toEqual({ queued: { 微博: 1 }, manual: { 微博: 1 }, accounts: {} });
     const [t] = await claimComplaints(client, ["微博"], 5, NOW);
     await saveComplaintResult(client, { id: t.id, status: "limited", note: "微博已限制展示", shot: false }, null, NOW);
     expect(rows("SELECT state, error FROM specialComplaints")).toEqual([{ state: "limited", error: "微博已限制展示" }]);

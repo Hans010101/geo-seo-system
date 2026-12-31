@@ -339,7 +339,7 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
         last = r.left;
         if ((r.left || r.queued) && stuck < 2) continue;
         const rest = [r.waiting + r.left ? `${r.waiting + r.left} 条读完全文再定` : "", r.clean ? `${r.clean} 条没有违规，不投` : ""].filter(Boolean).join("，");
-        toast[queued ? "success" : "info"](queued ? `${queued} 条已排队` : "这次没有新排队的", { description: rest || undefined, duration: 8000 });
+        toast[queued ? "success" : "info"](queued ? `${queued} 条开始投诉` : "这次没有新投诉的", { description: rest || undefined, duration: 8000 });
         break;
       }
       setPicked(new Set());

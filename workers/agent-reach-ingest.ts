@@ -287,7 +287,7 @@ export default {
     }
     if (path === "/special/complaints" && request.method === "POST") {
       // The Mac reports which complaint accounts are signed in and takes queued complaints for those only.
-      let body: { accounts?: unknown; limit?: unknown };
+      let body: { accounts?: unknown; limit?: unknown; manualOnly?: unknown };
       try { body = (await readJson(request, 4_000)) as typeof body; }
       catch (e) { return Response.json({ error: String((e as Error).message).slice(0, 160) }, { status: 400 }); }
       const now = Date.now();
@@ -297,7 +297,7 @@ export default {
         .bind(ACCOUNTS_KEY, JSON.stringify(accounts), Math.floor(now / 1000)).run();
       const ready = Object.keys(accounts).filter(p => accounts[p].ok);
       const limit = Math.min(10, Math.max(0, Number(body.limit ?? 5) || 0));
-      return Response.json({ tasks: await claimComplaints(env.HYPERDRIVE as unknown as SpecialD1, ready, limit, now) });
+      return Response.json({ tasks: await claimComplaints(env.HYPERDRIVE as unknown as SpecialD1, ready, limit, now, body.manualOnly === true) });
     }
     if (path === "/special/complaint-result" && request.method === "POST") {
       let result;

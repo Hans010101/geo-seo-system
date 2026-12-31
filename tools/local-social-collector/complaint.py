@@ -328,15 +328,17 @@ def run(args):
         return 1
     checked = body.get("accounts") or {}
     age = min((time.time() * 1000 - a["at"] for a in checked.values()), default=float("inf"))
-    waiting = [p for p, n in (body.get("queued") or {}).items() if n]
+    # What an admin pressed 再投诉 for goes out at any hour; automatic ones only in HOURS.
+    night = now.hour not in HOURS
+    waiting = [p for p, n in (body.get("manual" if night else "queued") or {}).items() if n]
     down = [p for p in waiting if not (checked.get(p) or {}).get("ok")]
     # The daily visit keeps the sign-ins alive; a signed-out account is looked at again once an hour, not every round.
-    if now.hour not in HOURS or (age < 20 * 3_600_000 and (not waiting or (len(down) == len(waiting) and age < 3_600_000))):
+    if (night and not waiting) or (age < 20 * 3_600_000 and (not waiting or (len(down) == len(waiting) and age < 3_600_000))):
         return 0
     with sync_playwright() as playwright:
         context = browser(playwright)
         state = accounts(context)
-        http, body = request(cfg, "/special/complaints", {"Content-Type": "application/json"}, json.dumps({"accounts": state, "limit": args.limit}).encode())
+        http, body = request(cfg, "/special/complaints", {"Content-Type": "application/json"}, json.dumps({"accounts": state, "limit": args.limit, "manualOnly": night}).encode())
         tasks = body.get("tasks") or []
         stopped, counts = {}, {}
         for i, task in enumerate(tasks):
@@ -386,7 +388,7 @@ def main():
     enter.set_defaults(func=login)
     sub.add_parser("status").set_defaults(func=status)
     runner = sub.add_parser("run")
-    runner.add_argument("--limit", type=int, default=5)
+    runner.add_argument("--limit", type=int, default=10)
     runner.set_defaults(func=run)
     one = sub.add_parser("try")
     for name in ("url", "platform", "category", "statement", "out"):

@@ -17,7 +17,7 @@ const isCategory = (v: unknown): v is ComplaintCategory => typeof v === "string"
 /** Sent, but nobody saw the platform's answer. Set by the Mac (complaint.py) too. */
 export const UNCLEAR = "提交结果不明";
 export const MAX_PER_CONFIRM = 20;
-/** Submissions per platform and Beijing day; a burst of reports is what gets an account restricted. */
+/** Automatic submissions per platform and Beijing day; what an admin pressed 再投诉 for goes out at once, without this limit. */
 export const DAILY_LIMIT = 20;
 export const REPEAT_AFTER_MS = 3 * DAY;
 /** A claim without an answer for this long: the Mac died mid-way and nobody knows whether it was sent. */
@@ -81,8 +81,8 @@ async function pageReads(client: SpecialD1): Promise<Map<string, PageRead>> {
   return new Map(rows.results.map(r => [r.postKey, { readAt: Number(r.readAt), full: !!r.hasText }]));
 }
 
-/** When the wording of reviewPrompt last changed what counts; a 未见违规 from before is read again. */
-export const RULES_SINCE = Date.UTC(2026, 11, 31, 15, 0);
+/** When the wording of reviewPrompt last changed what counts; a 未见违规 from before is read again. Never in the future: posts would be read over and over. */
+export const RULES_SINCE = Date.UTC(2026, 11, 31, 14, 39);
 /** 未见违规 decided before the page's full text was there, or under older rules. */
 const outdated = (r: { postKey: string; state: string; updatedAt: number }, pages: Map<string, PageRead>) =>
   r.state === "clear" && (Number(r.updatedAt) < RULES_SINCE || (!!pages.get(r.postKey)?.full && pages.get(r.postKey)!.readAt > Number(r.updatedAt)));
@@ -316,17 +316,18 @@ export async function dismissComplaints(client: SpecialD1, slug: string, seqs: n
 
 export type ComplaintTask = { id: number; url: string; platform: string; category: ComplaintCategory; statement: string };
 
-/** Hands queued complaints to the Mac, oldest first, within each platform's daily limit. */
-export async function claimComplaints(client: SpecialD1, platforms: string[], limit: number, now = Date.now()): Promise<ComplaintTask[]> {
+/** Hands queued complaints to the Mac: the admin's first, then automatic ones within each platform's daily limit (none at night). */
+export async function claimComplaints(client: SpecialD1, platforms: string[], limit: number, now = Date.now(), manualOnly = false): Promise<ComplaintTask[]> {
   await client.prepare(`UPDATE specialComplaints SET state = 'failed', error = '${UNCLEAR}', updatedAt = ? WHERE state = 'running' AND claimedAt < ?`).bind(now, now - STALE_CLAIM_MS).run();
   const today = Math.floor((now + BJ) / DAY) * DAY - BJ;
   const tasks: ComplaintTask[] = [];
   for (const platform of platforms.filter(p => (COMPLAINT_PLATFORMS as readonly string[]).includes(p))) {
-    const used = await client.prepare("SELECT COUNT(*) n FROM specialComplaints WHERE platform = ? AND claimedAt >= ? AND state IN ('running', 'done', 'failed')").bind(platform, today).first<{ n: number }>();
-    const room = Math.min(limit - tasks.length, DAILY_LIMIT - Number(used?.n ?? 0));
-    if (room <= 0) continue;
-    const rows = await client.prepare("SELECT id, url, platform, category, statement FROM specialComplaints WHERE state = 'queued' AND platform = ? ORDER BY confirmedAt, id LIMIT ?").bind(platform, room).all<ComplaintTask>();
-    for (const r of rows.results) {
+    const used = await client.prepare("SELECT COUNT(*) n FROM specialComplaints WHERE platform = ? AND claimedAt >= ? AND confirmedBy = 'auto' AND state IN ('running', 'done', 'failed')").bind(platform, today).first<{ n: number }>();
+    let auto = manualOnly ? 0 : Math.max(0, DAILY_LIMIT - Number(used?.n ?? 0));
+    const rows = await client.prepare("SELECT id, url, platform, category, statement, confirmedBy = 'auto' auto FROM specialComplaints WHERE state = 'queued' AND platform = ? ORDER BY confirmedBy = 'auto', confirmedAt, id LIMIT ?")
+      .bind(platform, Math.max(0, limit - tasks.length)).all<ComplaintTask & { auto: number }>();
+    for (const { auto: own, ...r } of rows.results) {
+      if (own && auto-- <= 0) break;
       const got = await client.prepare("UPDATE specialComplaints SET state = 'running', claimedAt = ?, updatedAt = ? WHERE id = ? AND state = 'queued'").bind(now, now, r.id).run();
       if (got.meta?.changes) tasks.push({ ...r, id: Number(r.id) });
     }
@@ -378,10 +379,10 @@ export async function saveComplaintResult(client: SpecialD1, r: ComplaintResult,
 
 /** Posts filed today or yesterday count as new. */
 const NEW_FOR = DAY;
-/** New posts with a certain violation the model quoted go straight to the queue (疑似 waits for the admin), but only once their screenshot is kept: a complaint may take the post down. */
+/** New posts with a violation the model quoted, 疑似 included, go straight to the queue, but only once their screenshot is kept: a complaint may take the post down. */
 export async function queueNewViolations(client: SpecialD1, now = Date.now()) {
   const res = await client.prepare(`UPDATE specialComplaints SET state = 'queued', confirmedBy = 'auto', confirmedAt = ?1, updatedAt = ?1
-      WHERE state = 'suggested' AND doubtful = 0 AND length(COALESCE(statement, '')) >= 8 AND EXISTS (SELECT 1 FROM specialEntries e JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
+      WHERE state = 'suggested' AND length(COALESCE(statement, '')) >= 8 AND EXISTS (SELECT 1 FROM specialEntries e JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
         WHERE e.url = specialComplaints.url AND e.evidenced = 1 AND e.linkStatus = 'valid' AND e.complained = 0 AND e.firstSeenDate >= ?2)`)
     .bind(now, new Date(now + BJ - NEW_FOR).toISOString().slice(0, 10)).run();
   return Number(res.meta?.changes ?? 0);
@@ -392,10 +393,11 @@ export async function complaintQueue(client: SpecialD1, now = Date.now()) {
   await queueNewViolations(client, now);
   await queueRequested(client, now);
   const [rows, accounts] = await Promise.all([
-    client.prepare("SELECT platform, COUNT(*) n FROM specialComplaints WHERE state = 'queued' GROUP BY platform").all<{ platform: string; n: number }>(),
+    client.prepare("SELECT platform, COUNT(*) n, SUM(COALESCE(confirmedBy, '') != 'auto') manual FROM specialComplaints WHERE state = 'queued' GROUP BY platform").all<{ platform: string; n: number; manual: number }>(),
     client.prepare("SELECT configValue FROM sysConfigs WHERE configKey = ?").bind(ACCOUNTS_KEY).first<{ configValue: string }>(),
   ]);
-  return { queued: Object.fromEntries(rows.results.map(r => [r.platform, Number(r.n)])), accounts: accounts ? JSON.parse(accounts.configValue) as ComplaintAccounts : {} };
+  const count = (key: "n" | "manual") => Object.fromEntries(rows.results.filter(r => Number(r[key])).map(r => [r.platform, Number(r[key])]));
+  return { queued: count("n"), manual: count("manual"), accounts: accounts ? JSON.parse(accounts.configValue) as ComplaintAccounts : {} };
 }
 
 // ─── 页面 ───

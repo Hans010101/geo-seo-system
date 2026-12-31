@@ -15,10 +15,10 @@
 		<key>PYTHONUNBUFFERED</key>
 		<string>1</string>
 	</dict>
-	<!-- 专项处置投诉: looks at the queue every 10 minutes; a browser (without a window) starts only when something was
+	<!-- 专项处置投诉: looks at the queue every minute, so that 再投诉 starts at once; a browser (without a window) starts only when something was
 	     confirmed on the page, or once a day to keep the sign-ins alive. -->
 	<key>StartInterval</key>
-	<integer>600</integer>
+	<integer>60</integer>
 	<key>ProcessType</key>
 	<string>Background</string>
 	<key>StandardOutPath</key>
