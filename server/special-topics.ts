@@ -1,8 +1,14 @@
 // 专项处置：台账由系统自己收录（server/special-auto.ts），截图与失效复查由本机 evidence.py 完成。
-// 2026-12-31 以前的条目由 Muse 推送而来，投诉记录和 Google 链接只作历史保留。
+// 投诉由管理员在页面确认后交给本机提交（server/special-complaints.ts）。
+// 2026-12-31 以前的条目由 Muse 推送而来，当时的投诉记录和 Google 链接作历史保留。
 import { getDb, getSysConfig, setSysConfig } from "./db";
+import { invokeOpenRouter } from "./openrouter-accounts";
 import {
-  establishTopic, parseRule, parseRuleText, previewRule, ruleText, runSpecialRound, setTopicStatus, updateTopicWords, type SpecialD1,
+  ACCOUNTS_KEY, confirmComplaints, dismissComplaints, draftComplaints, latestComplaints, parseReviews, reviewNewPosts, reviewPrompt,
+  type ComplaintAccounts, type ComplaintItem, type ComplaintView, type Reviewer,
+} from "./special-complaints";
+import {
+  establishTopic, parseRule, parseRuleText, previewRule, ruleText, runSpecialRound, setTopicStatus, updateTopicWords, type SpecialD1, postKey,
 } from "./special-auto";
 
 type D1Like = SpecialD1;
@@ -24,11 +30,28 @@ async function touchRound(now: number) {
   await setSysConfig("special_last_sync_at", String(now));
 }
 
-/** Queue entry point: one collection round over all open topics. */
+/** Queue entry point: one collection round over all open topics, then a first reading of the new posts. */
 export async function runScheduledSpecialRound(now = Date.now()) {
-  const result = await runSpecialRound(await d1(), now);
+  const client = await d1();
+  const result = await runSpecialRound(client, now);
   await touchRound(now);
-  return result;
+  const complaints = await reviewNewPosts(client, await modelReviewer(), 48, now)
+    .catch(error => ({ error: String((error as Error).message).slice(0, 200) }));
+  return { ...result, complaints };
+}
+
+const COMPLAINT_MODEL = "anthropic/claude-sonnet-5.5";
+async function modelReviewer(): Promise<Reviewer> {
+  const model = (await getSysConfig("special_complaint_model"))?.trim() || COMPLAINT_MODEL;
+  return async posts => {
+    const prompt = reviewPrompt(posts);
+    const result = await invokeOpenRouter({
+      model, maxTokens: 4000, timeoutMs: 80_000,
+      messages: [{ role: "system", content: prompt.system }, { role: "user", content: prompt.user }],
+    }, "专项投诉核对");
+    const content = result.choices?.[0]?.message?.content;
+    return parseReviews(typeof content === "string" ? content : Array.isArray(content) ? content.map(c => ("text" in c ? c.text : "")).join("") : "", posts);
+  };
 }
 
 export const specialAdmin = {
@@ -42,6 +65,9 @@ export const specialAdmin = {
     establishTopic(await d1(), { name: input.name, rule: { all: parseRuleText(input.words) }, eventKey: input.eventKey }),
   setStatus: async (slug: string, status: "active" | "archived") => setTopicStatus(await d1(), slug, status),
   updateWords: async (slug: string, words: string) => updateTopicWords(await d1(), slug, parseRuleText(words)),
+  draftComplaints: async (slug: string, seqs: number[]) => draftComplaints(await d1(), slug, seqs, await modelReviewer()),
+  confirmComplaints: async (slug: string, items: ComplaintItem[], by: string) => confirmComplaints(await d1(), slug, items, by),
+  dismissComplaints: async (slug: string, seqs: number[]) => dismissComplaints(await d1(), slug, seqs),
 };
 
 // ─── Reads ───
@@ -49,14 +75,14 @@ export const specialAdmin = {
 export type SpecialEntry = {
   seq: number; title: string; platform: string; url: string | null; publishedAt: number | null; author: string | null;
   readCount: number | null; summary: string | null; linkStatus: "valid" | "dead"; complained: boolean; complaintCount: number;
-  evidenced: boolean; screenshotUrl: string | null; note: string | null;
+  evidenced: boolean; screenshotUrl: string | null; note: string | null; complaint: ComplaintView | null;
 };
 
 export type SpecialTopic = {
   slug: string; name: string; keywords: string | null; establishedAt: number | null; status: "active" | "archived" | "setting_up";
   sheetUrl: string | null; driveUrl: string | null; screenshotsUrl: string | null;
   words: string; eventKeys: string[]; createdAt: number;
-  counts: { total: number; valid: number; dead: number; evidenced: number; complained: number };
+  counts: { total: number; valid: number; dead: number; evidenced: number; complained: number; toConfirm: number };
   peak7d: { day: string; count: number } | null;
 };
 
@@ -83,12 +109,14 @@ export function orderTopics<T extends { establishedAt: number | null; createdAt:
 
 export async function listSpecialTopics() {
   const client = await d1();
-  const [topics, entries, sync] = await Promise.all([
+  const [topics, entries, sync, complaints, accounts] = await Promise.all([
     client.prepare(`SELECT slug, name, keywords, establishedAt, status, sheetUrl, driveUrl, screenshotsUrl, complainedTotal,
       rule, eventKeys, createdAt FROM specialTopics`).all<TopicRow>(),
-    client.prepare(`SELECT topicSlug, publishedAt, linkStatus, evidenced, complained FROM specialEntries`)
-      .all<{ topicSlug: string; publishedAt: number | null; linkStatus: string; evidenced: number; complained: number }>(),
+    client.prepare(`SELECT topicSlug, url, publishedAt, linkStatus, evidenced, complained FROM specialEntries`)
+      .all<{ topicSlug: string; url: string | null; publishedAt: number | null; linkStatus: string; evidenced: number; complained: number }>(),
     getSysConfig("special_last_sync_at"),
+    latestComplaints(client),
+    getSysConfig(ACCOUNTS_KEY),
   ]);
   const bySlug = new Map<string, typeof entries.results>();
   for (const e of entries.results) bySlug.set(e.topicSlug, [...(bySlug.get(e.topicSlug) ?? []), e]);
@@ -105,23 +133,28 @@ export async function listSpecialTopics() {
         evidenced: es.filter(e => e.evidenced).length,
         // 已投诉为累计口径（含再投诉）；没有累计值时退回已投诉条目数。
         complained: t.complainedTotal ?? es.filter(e => e.complained).length,
+        toConfirm: es.filter(e => e.linkStatus !== "dead" && complaints.get(postKey(e.url) ?? "")?.state === "suggested").length,
       },
       peak7d: peakDay(es.map(e => (e.publishedAt === null ? null : Number(e.publishedAt)))),
     };
   });
-  return { topics: orderTopics(list), lastSyncAt: sync ? Number(sync) || null : null };
+  return { topics: orderTopics(list), lastSyncAt: sync ? Number(sync) || null : null, accounts: (accounts ? JSON.parse(accounts) : {}) as ComplaintAccounts };
 }
 
 export async function listSpecialEntries(slug: string): Promise<SpecialEntry[]> {
   const client = await d1();
-  const rows = await client.prepare(`SELECT seq, title, platform, url, publishedAt, author, readCount, summary, linkStatus, complained,
+  const [rows, complaints] = await Promise.all([
+    client.prepare(`SELECT seq, title, platform, url, publishedAt, author, readCount, summary, linkStatus, complained,
       complaintCount, evidenced, screenshotUrl, note FROM specialEntries WHERE topicSlug = ? ORDER BY publishedAt DESC, seq DESC`)
-    .bind(slug).all<Record<string, any>>();
+      .bind(slug).all<Record<string, any>>(),
+    latestComplaints(client),
+  ]);
   return rows.results.map(r => ({
     seq: Number(r.seq), title: r.title, platform: r.platform, url: r.url, publishedAt: r.publishedAt === null ? null : Number(r.publishedAt),
     author: r.author, readCount: r.readCount === null ? null : Number(r.readCount), summary: r.summary,
     linkStatus: r.linkStatus === "dead" ? "dead" : "valid", complained: !!r.complained, complaintCount: Number(r.complaintCount ?? 0),
     evidenced: !!r.evidenced, screenshotUrl: r.screenshotUrl, note: r.note,
+    complaint: complaints.get(postKey(r.url) ?? "") ?? null,
   }));
 }
 

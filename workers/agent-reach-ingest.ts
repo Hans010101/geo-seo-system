@@ -12,6 +12,7 @@ import { parseIndustryBatch } from "../server/industry-calc";
 import { parseIndustryMetrics, parseIndustrySnapshot } from "../server/industry-metrics";
 import { storeIndustryItems, type D1Like as IndustryD1 } from "../server/industry";
 import { listSpecialTasks, parseSpecialResult, saveSpecialResult, shotFile, type SpecialD1 } from "../server/special-auto";
+import { ACCOUNTS_KEY, claimComplaints, parseAccounts, parseComplaintResult, saveComplaintResult } from "../server/special-complaints";
 import { withD1Retry } from "./d1-retry";
 
 type IngestEnv = Omit<AgentReachEnv, "AI"> & {
@@ -257,6 +258,35 @@ export default {
     if (path === "/special/tasks" && request.method === "GET") {
       const limit = Math.min(250, Math.max(1, Number(new URL(request.url).searchParams.get("limit")) || 40));
       return Response.json({ tasks: await listSpecialTasks(env.HYPERDRIVE as unknown as SpecialD1, limit) });
+    }
+    if (path === "/special/complaints" && request.method === "POST") {
+      // The Mac reports which complaint accounts are signed in and takes confirmed complaints for those only.
+      let body: { accounts?: unknown; limit?: unknown };
+      try { body = (await readJson(request, 4_000)) as typeof body; }
+      catch (e) { return Response.json({ error: String((e as Error).message).slice(0, 160) }, { status: 400 }); }
+      const now = Date.now();
+      const accounts = parseAccounts(body.accounts, now);
+      await env.HYPERDRIVE.prepare(`INSERT INTO sysConfigs (configKey, configValue, updatedAt) VALUES (?, ?, ?)
+        ON CONFLICT(configKey) DO UPDATE SET configValue = excluded.configValue, updatedAt = excluded.updatedAt`)
+        .bind(ACCOUNTS_KEY, JSON.stringify(accounts), Math.floor(now / 1000)).run();
+      const ready = Object.keys(accounts).filter(p => accounts[p].ok);
+      const limit = Math.min(10, Math.max(0, Number(body.limit ?? 5) || 0));
+      return Response.json({ tasks: await claimComplaints(env.HYPERDRIVE as unknown as SpecialD1, ready, limit, now) });
+    }
+    if (path === "/special/complaint-result" && request.method === "POST") {
+      let result;
+      try { result = parseComplaintResult(request.headers.get("x-special-result")); }
+      catch (e) { return Response.json({ error: String((e as Error).message).slice(0, 160) }, { status: 400 }); }
+      const now = Date.now();
+      let file: string | null = null;
+      if (result.shot) {
+        const size = Number(request.headers.get("content-length") || 0);
+        if (!env.EVIDENCE) return Response.json({ error: "Evidence storage missing" }, { status: 503 });
+        if (request.headers.get("content-type") !== "image/jpeg" || size < 1000 || size > MAX_SHOT_BYTES) return Response.json({ error: "Invalid screenshot" }, { status: 400 });
+        file = shotFile(`complaint:${result.id}:${now}`, now);
+        await env.EVIDENCE.put(`special/${file}`, request.body, { httpMetadata: { contentType: "image/jpeg" } });
+      }
+      return Response.json(await saveComplaintResult(env.HYPERDRIVE as unknown as SpecialD1, result, file, now));
     }
     if (path === "/special/result" && request.method === "POST") {
       // One checked link; the body is its JPEG screenshot, the outcome travels in a header.

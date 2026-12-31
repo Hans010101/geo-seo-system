@@ -1,0 +1,149 @@
+import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import type { SpecialD1 } from "./special-auto";
+import {
+  claimComplaints, confirmComplaints, DAILY_LIMIT, dismissComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS,
+  reviewNewPosts, saveComplaintResult, STALE_CLAIM_MS, type Reviewer,
+} from "./special-complaints";
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+
+const NOW = Date.UTC(2026, 11, 31, 4);
+const item = (seq: number) => ({ seq, category: "abuse" as const, statement: "正文使用脏话辱骂当事人，属人身攻击。" });
+
+function makeDb() {
+  const db = new DatabaseSync(":memory:");
+  db.exec(readFileSync("scripts/special-topics.sql", "utf8"));
+  db.exec("CREATE TABLE monitor_articles (id INTEGER PRIMARY KEY, url TEXT, title TEXT, contentMd TEXT, createdAt INTEGER)");
+  db.exec(readFileSync("scripts/special-topics-auto.sql", "utf8"));
+  db.exec(readFileSync("scripts/special-complaints.sql", "utf8"));
+  type Bound = { sql: string; args: unknown[] };
+  const exec = ({ sql, args }: Bound) => ({ meta: { changes: Number(db.prepare(sql).run(...(args as never[])).changes) } });
+  const stmt = (sql: string, args: unknown[] = []): any => ({
+    sql, args,
+    bind: (...values: unknown[]) => stmt(sql, values),
+    all: async () => ({ results: db.prepare(sql).all(...(args as never[])).map((r: object) => ({ ...r })) }),
+    first: async () => db.prepare(sql).get(...(args as never[])) ?? null,
+    run: async () => exec({ sql, args }),
+  });
+  const client = { prepare: (sql: string) => stmt(sql), batch: async (s: Bound[]) => s.map(exec) } as unknown as SpecialD1;
+  for (const [slug, total] of [["a", 5], ["b", null]] as const)
+    db.prepare("INSERT INTO specialTopics (slug, name, status, complainedTotal, createdAt, updatedAt) VALUES (?, ?, 'active', ?, 1, 1)").run(slug, slug, total);
+  const entry = (slug: string, seq: number, id: number, extra: Record<string, unknown> = {}) => {
+    const e = { title: "他是个骗子傻X", platform: "微博", url: `https://m.weibo.cn/detail/${5_000_000_000_000 + id}`, linkStatus: "valid", complained: 0, ...extra } as any;
+    db.prepare("INSERT INTO specialEntries (topicSlug, seq, title, platform, url, linkStatus, complained, complaintCount, evidenced, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1)")
+      .run(slug, seq, e.title, e.platform, e.url, e.linkStatus, e.complained, e.complained);
+  };
+  const rows = (sql: string) => db.prepare(sql).all().map((r: object) => ({ ...r })) as any[];
+  return { client, entry, rows };
+}
+const reviewer = (hit: boolean, seen: string[] = []): Reviewer => async posts => {
+  seen.push(...posts.map(p => p.text));
+  return posts.map(p => (hit ? { i: p.i, category: "abuse" as const, basis: "傻X", statement: "正文辱骂当事人" } : { i: p.i, category: null, basis: "", statement: "" }));
+};
+
+describe("reading a post", () => {
+  const posts = [{ i: 0, platform: "微博", author: null, text: "他真是个\n傻X，我呸" }, { i: 1, platform: "微博", author: null, text: "孙割又上热搜了" }];
+  const say = (list: unknown[]) => parseReviews("```json\n" + JSON.stringify(list) + "\n```", posts);
+  it("keeps a violation quoted from the post", () => {
+    expect(say([{ i: 0, category: "abuse", basis: "他真是个傻X", statement: "正文用脏话辱骂他人" }])[0].category).toBe("abuse");
+  });
+  it("drops an invented quote, an unknown reason, and a claim of falsehood it cannot check", () => {
+    expect(say([{ i: 1, category: "abuse", basis: "孙割是人渣", statement: "正文用脏话辱骂他人" }])[0].category).toBeNull();
+    expect(say([{ i: 0, category: "rude", basis: "傻X", statement: "正文用脏话辱骂他人" }])[0].category).toBeNull();
+    expect(say([{ i: 0, category: "false", basis: "傻X", statement: "与事实不符请处理" }])[0].category).toBeNull();
+  });
+  it("rejects an answer that is not a list", () => expect(() => parseReviews("抱歉", posts)).toThrow());
+});
+
+describe("complaints", () => {
+  it("reads each post once, whatever topic or link it came under", async () => {
+    const { client, entry, rows } = makeDb();
+    entry("a", 1, 1);
+    entry("b", 1, 1, { url: "https://weibo.com/99/5000000000001" });
+    entry("a", 2, 2, { complained: 1 });
+    entry("a", 3, 3, { linkStatus: "dead" });
+    entry("a", 4, 4, { platform: "X", url: "https://x.com/a/status/9" });
+    const seen: string[] = [];
+    expect(await reviewNewPosts(client, reviewer(true, seen), 48, NOW)).toEqual({ reviewed: 1, suggested: 1, waiting: 0 });
+    expect(await reviewNewPosts(client, reviewer(true, seen), 48, NOW)).toMatchObject({ reviewed: 0 });
+    expect(seen).toHaveLength(1);
+    expect(rows("SELECT state FROM specialComplaints")).toEqual([{ state: "suggested" }]);
+  });
+
+  it("never hands the Mac anything an admin has not confirmed", async () => {
+    const { client, entry } = makeDb();
+    entry("a", 1, 1);
+    await reviewNewPosts(client, reviewer(true), 48, NOW);
+    expect(await claimComplaints(client, ["微博", "头条"], 5, NOW)).toEqual([]);
+    expect(await confirmComplaints(client, "a", [item(1)], "管理员", NOW)).toEqual({ queued: 1, refused: [] });
+    const tasks = await claimComplaints(client, ["微博"], 5, NOW);
+    expect(tasks).toMatchObject([{ platform: "微博", category: "abuse", statement: item(1).statement }]);
+    expect(await claimComplaints(client, ["微博"], 5, NOW)).toEqual([]);
+  });
+
+  it("records an accepted complaint in every topic that holds the post", async () => {
+    const { client, entry, rows } = makeDb();
+    entry("a", 1, 1);
+    entry("b", 7, 1, { url: "https://weibo.com/99/5000000000001" });
+    await confirmComplaints(client, "a", [item(1)], "管理员", NOW);
+    const [t] = await claimComplaints(client, ["微博"], 5, NOW);
+    const done = { id: t.id, status: "done" as const, note: "", shot: true };
+    expect(await saveComplaintResult(client, done, "202612311200-aaaaaaaaaaaaaaaaaaaaaaaa.jpg", NOW)).toEqual({ updated: 1 });
+    expect(await saveComplaintResult(client, done, null, NOW)).toEqual({ updated: 0 });
+    expect(rows("SELECT complained, complaintCount c, note FROM specialEntries")).toEqual(Array(2).fill({ complained: 1, c: 1, note: "12-31 12:00 微博投诉（辱骂攻击）已受理" }));
+    expect(rows("SELECT complainedTotal t FROM specialTopics ORDER BY slug")).toEqual([{ t: 6 }, { t: null }]);
+    expect(Array.from((await latestComplaints(client)).values())[0]).toMatchObject({ state: "done", receipt: "/api/special/shot/202612311200-aaaaaaaaaaaaaaaaaaaaaaaa.jpg" });
+    // 再投诉: not within three days, then as a second round.
+    expect((await confirmComplaints(client, "b", [item(7)], "管理员", NOW + 1)).refused[0].reason).toBe("3 天内已投诉过");
+    expect((await confirmComplaints(client, "b", [item(7)], "管理员", NOW + REPEAT_AFTER_MS)).queued).toBe(1);
+    expect(rows("SELECT round FROM specialComplaints ORDER BY id")).toEqual([{ round: 1 }, { round: 2 }]);
+  });
+
+  it("refuses dead links, other platforms and double clicks", async () => {
+    const { client, entry } = makeDb();
+    entry("a", 1, 1, { linkStatus: "dead" });
+    entry("a", 2, 2, { platform: "X" });
+    entry("a", 3, 3);
+    const res = await confirmComplaints(client, "a", [item(1), item(2), item(3), item(3), item(9)], "管理员", NOW);
+    expect(res.queued).toBe(1);
+    expect(res.refused.map(r => r.reason)).toEqual(["链接已失效", "暂不支持X", "已在排队", "没有原文链接"]);
+  });
+
+  it("puts a blocked one back, and stops a day at the limit", async () => {
+    const { client, entry, rows } = makeDb();
+    for (let i = 1; i <= DAILY_LIMIT + 2; i++) entry("a", i, i);
+    for (let i = 1; i <= DAILY_LIMIT + 2; i++) await confirmComplaints(client, "a", [item(i)], "管理员", NOW + i);
+    const [first] = await claimComplaints(client, ["微博"], 1, NOW + 100);
+    await saveComplaintResult(client, { id: first.id, status: "blocked", note: "需要登录", shot: false }, null, NOW + 101);
+    expect(rows(`SELECT state, error FROM specialComplaints WHERE id = ${first.id}`)).toEqual([{ state: "queued", error: "需要登录" }]);
+    expect(await claimComplaints(client, ["微博"], 99, NOW + 102)).toHaveLength(DAILY_LIMIT);
+    expect(await claimComplaints(client, ["微博"], 99, NOW + 103)).toHaveLength(0);
+  });
+
+  it("marks a claim without an answer as unclear instead of sending it again", async () => {
+    const { client, entry, rows } = makeDb();
+    entry("a", 1, 1);
+    await confirmComplaints(client, "a", [item(1)], "管理员", NOW);
+    await claimComplaints(client, ["微博"], 1, NOW);
+    expect(await claimComplaints(client, ["微博"], 1, NOW + STALE_CLAIM_MS + 1)).toEqual([]);
+    expect(rows("SELECT state, error FROM specialComplaints")).toEqual([{ state: "failed", error: "提交结果不明" }]);
+  });
+
+  it("takes back a queued one, and closes a deleted post", async () => {
+    const { client, entry, rows } = makeDb();
+    entry("a", 1, 1);
+    entry("a", 2, 2);
+    await confirmComplaints(client, "a", [item(1), item(2)], "管理员", NOW);
+    expect(await dismissComplaints(client, "a", [1], NOW)).toEqual({ dismissed: 1 });
+    const [t] = await claimComplaints(client, ["微博"], 5, NOW);
+    await saveComplaintResult(client, { id: t.id, status: "gone", note: "", shot: false }, null, NOW);
+    expect(rows("SELECT linkStatus s, complained c FROM specialEntries ORDER BY seq")).toEqual([{ s: "valid", c: 0 }, { s: "dead", c: 0 }]);
+  });
+
+  it("checks what the Mac sends", () => {
+    expect(() => parseComplaintResult(encodeURIComponent('{"id":0,"status":"done"}'))).toThrow();
+    expect(() => parseComplaintResult(encodeURIComponent('{"id":1,"status":"ok"}'))).toThrow();
+    expect(parseAccounts({ 微博: { ok: true }, 头条: { ok: false, error: "未登录" }, 别的: { ok: true } }, 5)).toEqual({ 微博: { ok: true, at: 5 }, 头条: { ok: false, at: 5, error: "未登录" } });
+  });
+});
