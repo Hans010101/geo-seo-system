@@ -17,6 +17,7 @@
     "database_id": "c5389b9d-218e-4e11-bb64-6659233d812f"
   }],
   "ai": { "binding": "AI" },
+  "r2_buckets": [{ "binding": "EVIDENCE", "bucket_name": "geo-seo-special-evidence" }],
   "queues": { "producers": [{ "binding": "MONITOR_QUEUE", "queue": "geo-seo-monitor" }] },
   "observability": { "enabled": true }
 }

@@ -18,6 +18,7 @@ import { getIndustrySettings, triageIndustry } from "../server/industry";
 import { checkMacroAlerts } from "../server/industry-metrics";
 import { generateIndustryReport } from "../server/industry-weekly";
 import { pushIndustryFeed } from "../server/industry-tg";
+import { runScheduledSpecialRound } from "../server/special-topics";
 import { catchUpBrief, catchUpKind, deliverScheduledBrief, generateBrief, getBriefSettings, runRequestedBrief } from "../server/brief";
 import { boundedJson } from "./bounded-json";
 import { cycleFailureReason } from "./cycle-failure";
@@ -282,6 +283,12 @@ type IndustryTriageTask = {
   scheduledTime: number;
 };
 
+/** 专项处置: files new matching posts into the open topics, 10 minutes after every firing. */
+type SpecialCollectTask = {
+  kind: "special_collect";
+  scheduledTime: number;
+};
+
 /** 行业周报, Fridays 19:15 Beijing. */
 type IndustryWeeklyTask = {
   kind: "industry_weekly";
@@ -357,6 +364,7 @@ export type QueueTask =
   | BriefRequestTask
   | AlertEmailTask
   | IndustryTriageTask
+  | SpecialCollectTask
   | IndustryWeeklyTask
   | FreshnessAuditTask
   | BinanceProbeTask
@@ -3018,6 +3026,11 @@ async function processTask(task: QueueTask, env: QueueEnv): Promise<void> {
     console.log(JSON.stringify({ event: "industry.triage", ...summary, macroAlerts, tgFeed }));
     return;
   }
+  if (task.kind === "special_collect") {
+    const result = await runScheduledSpecialRound();
+    console.log(JSON.stringify({ event: "special.collect", ...result }));
+    return;
+  }
   if (task.kind === "industry_weekly") {
     // The period that just closed: last Friday–Thursday week, or last calendar month.
     const period = task.report === "monthly"
@@ -3146,7 +3159,7 @@ export async function enqueueScheduledMonitor(
 ): Promise<void> {
   const local = shanghaiParts(scheduledTime);
   const flags = getCloudflareFeatureFlags(env);
-  const messages: Array<{ body: QueueTask }> = [];
+  const messages: Array<{ body: QueueTask; delaySeconds?: number }> = [];
   const profile: MonitorProfile | null =
     local.minute === 15 && flags.monitorNews
       ? "monitor_primary_news"
@@ -3215,5 +3228,6 @@ export async function enqueueScheduledMonitor(
   if (catchUp) messages.push({ body: { kind: "brief_catchup", brief: catchUp, scheduledTime }, delaySeconds: 180 });
   messages.push({ body: { kind: "brief_request", scheduledTime } });
   messages.push({ body: { kind: "industry_triage", scheduledTime } });
+  messages.push({ body: { kind: "special_collect", scheduledTime }, delaySeconds: 600 });
   if (messages.length > 0) await env.MONITOR_QUEUE.sendBatch(messages);
 }

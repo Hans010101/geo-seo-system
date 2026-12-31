@@ -5,9 +5,14 @@ import { trpc } from "@/lib/trpc";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Check, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { useAuth } from "@/_core/hooks/useAuth";
+import { toast } from "sonner";
+import { Check, Loader2, Plus } from "lucide-react";
 
-// 专项处置：Muse 专项台账的只读镜像（数据经 /api/sync 推送），版式照 Muse 台账页；完整 17 列看 Google 台账表。
+// 专项处置：系统按关键词自动收录、截图和复查；管理员可立项、归档、改关键词。
 const CORE_PLATFORMS = ["X", "微博", "头条", "微信公众号", "币安广场", "抖音"];
 const TREND_LABEL: Record<string, string> = { up: "升温", down: "缓和", flat: "持平", new: "新增" };
 const SYNC_STALE_MS = 8 * 3_600_000;
@@ -37,11 +42,14 @@ export default function SpecialTopics() {
   }, [tabs, active]);
   const topic = tabs.find(t => t.slug === active) ?? null;
   const established = useMemo(() => new Set((data?.topics ?? []).flatMap(t => t.eventKeys)), [data]);
+  const { user } = useAuth();
+  const canEdit = user?.role === "admin" || user?.role === "developer";
+  const [draft, setDraft] = useState<Draft | null>(null);
   const stale = data?.lastSyncAt && Date.now() - data.lastSyncAt > SYNC_STALE_MS;
 
   return (
     <div className="space-y-5">
-      {isLoading || !data ? <Skeleton className="h-64 w-full" /> : <Dashboard d={data.dashboard} established={established} />}
+      {isLoading || !data ? <Skeleton className="h-64 w-full" /> : <Dashboard d={data.dashboard} established={established} onEstablish={canEdit ? setDraft : undefined} />}
 
       <div className="border-t pt-4">
         <div className="flex items-end gap-1 border-b overflow-x-auto overflow-y-hidden">
@@ -57,16 +65,73 @@ export default function SpecialTopics() {
               {showArchived ? "返回进行中" : `已归档（${archived.length}）`}
             </button>
           )}
+          {canEdit && !showArchived && (
+            <button onClick={() => setDraft({ name: "", words: "" })}
+              className={`${archived.length ? "" : "ml-auto "}flex items-center gap-1 px-3 py-2 text-sm text-muted-foreground hover:text-foreground whitespace-nowrap`}>
+              <Plus className="h-3.5 w-3.5" />新建专项
+            </button>
+          )}
         </div>
-        {stale && <div className="mt-3 text-xs text-amber-700">台账同步已中断超过 8 小时（最近一次 {bjTime(data!.lastSyncAt)}）</div>}
+        {stale && <div className="mt-3 text-xs text-amber-700">台账自动更新已中断超过 8 小时（最近一次 {bjTime(data!.lastSyncAt)}）</div>}
         {!isLoading && !tabs.length && <div className="py-16 text-center text-sm text-muted-foreground">{showArchived ? "没有已归档的专项" : "暂无专项"}</div>}
-        {topic && <TopicView key={topic.slug} topic={topic} />}
+        {topic && <TopicView key={topic.slug} topic={topic} onEdit={canEdit ? () => setDraft({ slug: topic.slug, name: topic.name, words: topic.words }) : undefined} canEdit={canEdit} />}
       </div>
+      {draft && <TopicDialog draft={draft} onClose={() => setDraft(null)} onDone={slug => { setDraft(null); if (slug) { setShowArchived(false); setActive(slug); } }} />}
     </div>
   );
 }
 
-function Dashboard({ d, established }: { d: Overview["dashboard"]; established: Set<string> }) {
+type Draft = { slug?: string; name: string; words: string; eventKey?: string };
+
+/** 新建专项，或（带 slug 时）只改关键词。每行一组词，各行都要命中。 */
+function TopicDialog({ draft, onClose, onDone }: { draft: Draft; onClose: () => void; onDone: (slug: string | null) => void }) {
+  const utils = trpc.useUtils();
+  const [name, setName] = useState(draft.name);
+  const [words, setWords] = useState(draft.words);
+  const [asked, setAsked] = useState("");
+  const usable = words.split(/[\n、,，;；|]/).some(w => w.trim().length >= 2);
+  const preview = trpc.special.preview.useQuery({ words: asked, slug: draft.slug }, { enabled: !!asked, staleTime: 60_000 });
+  useEffect(() => {
+    const timer = setTimeout(() => setAsked(usable ? words : ""), 600);
+    return () => clearTimeout(timer);
+  }, [words, usable]);
+  const fail = (e: { message: string }) => toast.error(e.message);
+  const establish = trpc.special.establish.useMutation({
+    onError: fail,
+    onSuccess: async r => { await utils.special.invalidate(); toast.success(r.created ? `已立项，收录 ${r.added} 条` : "这个事件已经立过项"); onDone(r.slug); },
+  });
+  const update = trpc.special.updateWords.useMutation({
+    onError: fail, onSuccess: async () => { await utils.special.invalidate(); toast.success("关键词已更新，下一轮生效"); onDone(null); },
+  });
+  const busy = establish.isPending || update.isPending;
+  const ready = usable && (draft.slug || name.trim().length >= 2) && !busy;
+  return (
+    <Dialog open onOpenChange={v => !v && !busy && onClose()}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader><DialogTitle>{draft.slug ? `${draft.name} · 关键词` : "新建专项"}</DialogTitle></DialogHeader>
+        <div className="min-w-0 space-y-3">
+          {!draft.slug && <Input value={name} maxLength={30} onChange={e => setName(e.target.value)} placeholder="专项名称" aria-label="专项名称" />}
+          <Textarea value={words} rows={4} maxLength={1000} onChange={e => setWords(e.target.value)} aria-label="关键词"
+            placeholder={"孙宇晨、孙割、孙哥\n微信、腾讯（每行命中任一词，各行都要满足）"} />
+          <div className="min-h-5 text-sm text-muted-foreground">
+            {asked && (preview.isFetching ? <Loader2 className="h-4 w-4 animate-spin" /> : preview.data ? <>近7天匹配 <b className="text-foreground">{preview.data.count}</b> 条</> : null)}
+          </div>
+          {asked && preview.data && !preview.isFetching && preview.data.samples.length > 0 && (
+            <ul className="space-y-1 text-sm text-muted-foreground">{preview.data.samples.map((t, i) => <li key={i} className="truncate">{t}</li>)}</ul>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" disabled={busy} onClick={onClose}>取消</Button>
+            <Button disabled={!ready} onClick={() => draft.slug ? update.mutate({ slug: draft.slug, words }) : establish.mutate({ name: name.trim(), words, eventKey: draft.eventKey })}>
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}{draft.slug ? "保存" : "立项"}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Dashboard({ d, established, onEstablish }: { d: Overview["dashboard"]; established: Set<string>; onEstablish?: (draft: Draft) => void }) {
   const max = Math.max(1, ...d.trend.map(t => t.published));
   return (
     <div className="space-y-4">
@@ -132,6 +197,9 @@ function Dashboard({ d, established }: { d: Overview["dashboard"]; established: 
                     <span className={`rounded px-1.5 text-xs font-semibold ${e.level === "P1" ? "bg-red-600 text-white" : e.level === "P2" ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-700"}`}>{e.level}</span>
                     <span className="font-medium truncate">{e.name}</span>
                     {established.has(e.key) && <span className="ml-auto flex items-center gap-0.5 text-xs text-muted-foreground"><Check className="h-3.5 w-3.5" />已立项</span>}
+                    {onEstablish && e.key && !established.has(e.key) && (
+                      <button onClick={() => onEstablish({ name: e.name, words: "", eventKey: e.key })} className="ml-auto text-xs text-muted-foreground hover:text-primary whitespace-nowrap">立项</button>
+                    )}
                   </div>
                   <div className="mt-1 text-sm text-muted-foreground">
                     {e.count} 条 · 上期 {e.prevCount ?? 0} 条 · <span className={trend === "up" || trend === "new" ? "text-red-600" : ""}>{TREND_LABEL[trend] ?? trend}</span>
@@ -146,7 +214,12 @@ function Dashboard({ d, established }: { d: Overview["dashboard"]; established: 
   );
 }
 
-function TopicView({ topic }: { topic: Topic }) {
+function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => void; canEdit: boolean }) {
+  const utils = trpc.useUtils();
+  const setStatus = trpc.special.setStatus.useMutation({
+    onError: e => toast.error(e.message),
+    onSuccess: async (_r, v) => { await utils.special.invalidate(); toast.success(v.status === "archived" ? "已归档" : "已恢复"); if (v.status === "active" && !topic.words) onEdit?.(); },
+  });
   const { data: entries, isLoading } = trpc.special.entries.useQuery({ slug: topic.slug }, { refetchInterval: 60_000 });
   const [platform, setPlatform] = useState("core");
   const [link, setLink] = useState("all");
@@ -173,12 +246,15 @@ function TopicView({ topic }: { topic: Topic }) {
         <span>有效 <b>{c.valid}</b></span>
         <span>失效 <b className="text-red-600">{c.dead}</b></span>
         <span>已取证 <b>{c.evidenced}</b></span>
-        <span>已投诉 <b>{c.complained}</b>{topic.recomplaintPending ? <span className="ml-1.5 text-xs text-amber-700">再投诉进行中</span> : null}</span>
+        <span>已投诉 <b>{c.complained}</b></span>
         {topic.peak7d && <span className="text-muted-foreground">近7日峰值 <b className="text-foreground">{md(topic.peak7d.day)} · {topic.peak7d.count}条</b></span>}
         <span className="ml-auto flex items-center gap-5">
           {topic.sheetUrl && <a href={topic.sheetUrl} target="_blank" rel="noreferrer" className="hover:text-primary">Google 台账表</a>}
           {topic.driveUrl && <a href={topic.driveUrl} target="_blank" rel="noreferrer" className="hover:text-primary">Drive 文件夹</a>}
           {topic.screenshotsUrl && <a href={topic.screenshotsUrl} target="_blank" rel="noreferrer" className="hover:text-primary">截图取证</a>}
+          {onEdit && topic.status === "active" && <button onClick={onEdit} className="hover:text-primary">关键词</button>}
+          {canEdit && <button disabled={setStatus.isPending} onClick={() => setStatus.mutate({ slug: topic.slug, status: topic.status === "archived" ? "active" : "archived" })}
+            className="hover:text-primary disabled:opacity-50">{topic.status === "archived" ? "恢复" : "归档"}</button>}
         </span>
       </div>
 

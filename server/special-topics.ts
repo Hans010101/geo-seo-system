@@ -1,12 +1,11 @@
-// 专项处置：Muse 侧「舆情专项台账 + 投诉处置」的只读镜像。
-// Muse 每轮复查 / 立项 / 投诉 / 归档后推送到 /api/sync/*（Bearer 口令），这里只存结构化数据和 Google 链接，
-// 截图与底账留在 Google。页面顶部的全局看板用 TRONGEO 自己的舆情数据和最新一期早晚报计算，不从 Muse 同步。
-import { createHash, timingSafeEqual } from "node:crypto";
-import { z } from "zod";
+// 专项处置：台账由系统自己收录（server/special-auto.ts），截图与失效复查由本机 evidence.py 完成。
+// 2026-12-31 以前的条目由 Muse 推送而来，投诉记录和 Google 链接只作历史保留。
 import { getDb, getSysConfig, setSysConfig } from "./db";
+import {
+  establishTopic, parseRule, parseRuleText, previewRule, ruleText, runSpecialRound, setTopicStatus, updateTopicWords, type SpecialD1,
+} from "./special-auto";
 
-type D1Stmt = { bind(...v: unknown[]): D1Stmt; all<T = unknown>(): Promise<{ results: T[] }>; first<T = unknown>(): Promise<T | null>; run(): Promise<{ meta?: { changes?: number } }> };
-type D1Like = { prepare(sql: string): D1Stmt; batch(s: D1Stmt[]): Promise<{ meta?: { changes?: number } }[]> };
+type D1Like = SpecialD1;
 
 async function d1(): Promise<D1Like> {
   const database = await getDb();
@@ -21,225 +20,29 @@ export const bjDay = (ms: number) => new Date(ms + BJ).toISOString().slice(0, 10
 /** Start of the Beijing day that contains ms. */
 export const bjDayStart = (ms: number) => Math.floor((ms + BJ) / DAY) * DAY - BJ;
 
-export function syncAuthorized(header: string | null | undefined, token: string | undefined): boolean {
-  if (!token || token.length < 32 || !header?.startsWith("Bearer ")) return false;
-  const hash = (s: string) => createHash("sha256").update(s).digest();
-  return timingSafeEqual(hash(header.slice(7)), hash(token));
-}
-
-// ─── Payload validation ───
-
-/** ms number, ISO string, or "YYYY-MM-DD HH:mm[:ss]" / "YYYY-MM-DD" read as Beijing time. */
-export function parseTime(value: unknown): number | null {
-  if (value === null || value === undefined || value === "") return null;
-  if (typeof value === "number") return Number.isFinite(value) && value > 0 ? Math.round(value < 1e12 ? value * 1000 : value) : NaN;
-  if (typeof value !== "string") return NaN;
-  const s = value.trim();
-  const local = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
-  if (local) {
-    const [, y, mo, d, h = "0", mi = "0", se = "0"] = local;
-    return Date.UTC(+y, +mo - 1, +d, +h, +mi, +se) - BJ;
-  }
-  const t = Date.parse(s);
-  return Number.isFinite(t) ? t : NaN;
-}
-
-const text = (max: number) => z.preprocess(v => (v === null || v === undefined ? "" : typeof v === "number" ? String(v) : v), z.string().trim().max(max));
-const optText = (max: number) => z.preprocess(v => (v === undefined || v === null ? null : typeof v === "number" ? String(v) : v), z.string().trim().max(max).nullable())
-  .transform(v => (v ? v : null));
-const time = z.unknown().transform((v, ctx) => {
-  const t = parseTime(v);
-  if (Number.isNaN(t)) { ctx.addIssue({ code: z.ZodIssueCode.custom, message: "无法识别的时间" }); return z.NEVER; }
-  return t;
-});
-const link = z.preprocess(v => (v === undefined || v === null ? null : v), z.string().trim().max(2048).nullable())
-  .transform((v, ctx) => {
-    if (!v) return null;
-    try {
-      const u = new URL(v);
-      if (u.protocol === "https:" || u.protocol === "http:") return v;
-    } catch {}
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "链接须为 http(s) 地址，没有链接请留空" });
-    return z.NEVER;
-  });
-const flag = z.preprocess(v => (v === "是" ? true : v === "否" || v === "" || v === null || v === undefined ? false : v), z.boolean());
-const count = z.preprocess(v => (v === "" || v === null || v === undefined ? null : typeof v === "string" ? Number(v.replace(/[,，\s]/g, "")) : v),
-  z.number().int().min(0).nullable());
-const slugSchema = z.string().trim().min(1).max(80).regex(/^[a-z0-9][a-z0-9-]*$/, "slug 只能用小写字母、数字和连字符");
-
-export const topicSchema = z.object({
-  slug: slugSchema,
-  name: text(60).refine(v => v.length > 0, "缺少专项名称"),
-  keywords: z.union([z.array(z.string().trim().max(40)).max(40), z.string().max(400)]).optional()
-    .transform(v => (Array.isArray(v) ? v.join("、") : v?.trim() || null)),
-  established_at: time.optional(),
-  status: z.enum(["active", "archived", "setting_up"]).default("active"),
-  sheet_url: link.optional(),
-  drive_url: link.optional(),
-  screenshots_url: link.optional(),
-  complained_total: count.optional(),
-  recomplaint_rounds: count.optional(),
-  recomplaint_pending: flag.optional(),
-  event_keys: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
-}).strict();
-
-export const entrySchema = z.object({
-  seq: z.preprocess(v => (typeof v === "string" ? Number(v) : v), z.number().int().positive()),
-  title: text(1000).refine(v => v.length > 0, "缺少标题"),
-  platform: text(40),
-  url: link.optional(),
-  published_at: time.optional(),
-  author: optText(200).optional(),
-  read_count: count.optional(),
-  sentiment: z.preprocess(v => (v === "" || v === null || v === undefined ? null : typeof v === "string" ? Number(v) : v), z.number().int().min(1).max(5).nullable()).optional(),
-  summary: optText(400).optional(),
-  first_seen_date: optText(20).optional(),
-  link_status: z.preprocess(v => (v === "失效" ? "dead" : v === "" || v === null || v === undefined || v === "有效" ? "valid" : v), z.enum(["valid", "dead"])),
-  dead_found_at: optText(40).optional(),
-  complained: flag.optional(),
-  complaint_count: count.optional(),
-  evidenced: flag.optional(),
-  screenshot_file: optText(300).optional(),
-  screenshot_drive_url: link.optional(),
-  note: optText(4000).optional(),
-}).strict();
-
-export const reviewSchema = z.object({
-  reviewed_at: time.refine(v => v !== null, "缺少复查时间"),
-  added: count.optional(),
-  newly_dead: count.optional(),
-  total: count.optional(),
-  note: optText(2000).optional(),
-}).strict();
-
-export type TopicInput = z.infer<typeof topicSchema>;
-export type EntryInput = z.infer<typeof entrySchema>;
-export type ReviewInput = z.infer<typeof reviewSchema>;
-
-export class SyncValidationError extends Error {
-  constructor(public details: { index: number | null; field: string; message: string }[]) {
-    super("payload invalid");
-  }
-}
-
-/** Whole-batch validation: any bad item rejects the batch and nothing is written. */
-export function parseBatch<S extends z.ZodTypeAny>(schema: S, body: unknown, key: string, max: number): z.infer<S>[] {
-  const items = Array.isArray(body) ? body
-    : body && typeof body === "object" && Array.isArray((body as Record<string, unknown>)[key]) ? (body as Record<string, unknown[]>)[key]
-    : body && typeof body === "object" ? [body] : null;
-  if (!items || items.length === 0) throw new SyncValidationError([{ index: null, field: key, message: `请求体需为对象、数组或 { ${key}: [...] }` }]);
-  if (items.length > max) throw new SyncValidationError([{ index: null, field: key, message: `单批最多 ${max} 条` }]);
-  const out: z.infer<S>[] = [];
-  const details: { index: number | null; field: string; message: string }[] = [];
-  items.forEach((item, index) => {
-    const r = schema.safeParse(item);
-    if (r.success) out.push(r.data);
-    else for (const issue of r.error.issues) details.push({ index, field: issue.path.join(".") || "(item)", message: issue.message });
-  });
-  if (details.length) throw new SyncValidationError(details.slice(0, 50));
-  return out;
-}
-
-const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 32);
-
-// ─── Writes ───
-
-function topicUpsert(client: D1Like, t: TopicInput, now: number): D1Stmt {
-  // Fields left out of the payload keep their stored value (COALESCE on excluded NULLs is not used:
-  // an explicit null clears a link). Absent keys are sent as the stored-value sentinel below.
-  const has = (k: keyof TopicInput) => Object.prototype.hasOwnProperty.call(t, k) && t[k] !== undefined;
-  const cols: [string, unknown][] = [
-    ["name", t.name],
-    ["status", t.status],
-    ...(has("keywords") ? [["keywords", t.keywords] as [string, unknown]] : []),
-    ...(has("established_at") ? [["establishedAt", t.established_at] as [string, unknown]] : []),
-    ...(has("sheet_url") ? [["sheetUrl", t.sheet_url] as [string, unknown]] : []),
-    ...(has("drive_url") ? [["driveUrl", t.drive_url] as [string, unknown]] : []),
-    ...(has("screenshots_url") ? [["screenshotsUrl", t.screenshots_url] as [string, unknown]] : []),
-    ...(has("complained_total") ? [["complainedTotal", t.complained_total] as [string, unknown]] : []),
-    ...(has("recomplaint_rounds") ? [["recomplaintRounds", t.recomplaint_rounds] as [string, unknown]] : []),
-    ...(has("recomplaint_pending") ? [["recomplaintPending", t.recomplaint_pending ? 1 : 0] as [string, unknown]] : []),
-    ...(has("event_keys") ? [["eventKeys", JSON.stringify(t.event_keys)] as [string, unknown]] : []),
-  ];
-  const hash = digest(t);
-  const names = cols.map(c => c[0]);
-  return client.prepare(
-    `INSERT INTO specialTopics (slug, ${names.join(", ")}, hash, createdAt, updatedAt) VALUES (?, ${names.map(() => "?").join(", ")}, ?, ?, ?)
-     ON CONFLICT(slug) DO UPDATE SET ${names.map(n => `${n} = excluded.${n}`).join(", ")}, hash = excluded.hash, updatedAt = excluded.updatedAt
-     WHERE specialTopics.hash IS NOT excluded.hash`,
-  ).bind(t.slug, ...cols.map(c => c[1]), hash, now, now);
-}
-
-export async function upsertTopics(topics: TopicInput[]) {
-  const client = await d1();
-  const now = Date.now();
-  const res = await client.batch(topics.map(t => topicUpsert(client, t, now)));
-  const upserted = res.reduce((n, r) => n + (r.meta?.changes ?? 0), 0);
-  await touchSync(client, now);
-  return { upserted, skipped: topics.length - upserted };
-}
-
-/** Entries may arrive before their topic: create a 立项中 placeholder that the topic push fills in. */
-function placeholderTopic(client: D1Like, slug: string, now: number): D1Stmt {
-  return client.prepare(`INSERT OR IGNORE INTO specialTopics (slug, name, status, createdAt, updatedAt) VALUES (?, ?, 'setting_up', ?, ?)`)
-    .bind(slug, slug, now, now);
-}
-
-export async function upsertEntries(slug: string, entries: EntryInput[]) {
-  const client = await d1();
-  const now = Date.now();
-  const seqs = new Set<number>();
-  for (const e of entries) {
-    if (seqs.has(e.seq)) throw new SyncValidationError([{ index: null, field: "seq", message: `同一批内序号 ${e.seq} 重复` }]);
-    seqs.add(e.seq);
-  }
-  const stmts = [placeholderTopic(client, slug, now), ...entries.map(e => client.prepare(
-    `INSERT INTO specialEntries (topicSlug, seq, title, platform, url, publishedAt, author, readCount, sentiment, summary, firstSeenDate,
-       linkStatus, deadFoundAt, complained, complaintCount, evidenced, screenshotFile, screenshotUrl, note, hash, updatedAt)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(topicSlug, seq) DO UPDATE SET title = excluded.title, platform = excluded.platform, url = excluded.url,
-       publishedAt = excluded.publishedAt, author = excluded.author, readCount = excluded.readCount, sentiment = excluded.sentiment,
-       summary = excluded.summary, firstSeenDate = excluded.firstSeenDate, linkStatus = excluded.linkStatus, deadFoundAt = excluded.deadFoundAt,
-       complained = excluded.complained, complaintCount = excluded.complaintCount, evidenced = excluded.evidenced,
-       screenshotFile = excluded.screenshotFile, screenshotUrl = excluded.screenshotUrl, note = excluded.note,
-       hash = excluded.hash, updatedAt = excluded.updatedAt
-     WHERE specialEntries.hash IS NOT excluded.hash`,
-  ).bind(
-    slug, e.seq, e.title, e.platform, e.url ?? null, e.published_at ?? null, e.author ?? null, e.read_count ?? null, e.sentiment ?? null,
-    e.summary ?? null, e.first_seen_date ?? null, e.link_status, e.dead_found_at ?? null, e.complained ? 1 : 0,
-    e.complaint_count ?? (e.complained ? 1 : 0), e.evidenced ? 1 : 0, e.screenshot_file ?? null, e.screenshot_drive_url ?? null,
-    e.note ?? null, digest(e), now,
-  ))];
-  const res = await client.batch(stmts);
-  const upserted = res.slice(1).reduce((n, r) => n + (r.meta?.changes ?? 0), 0);
-  await touchSync(client, now);
-  return { upserted, skipped: entries.length - upserted };
-}
-
-export async function addReviews(slug: string, reviews: ReviewInput[]) {
-  const client = await d1();
-  const now = Date.now();
-  const res = await client.batch([placeholderTopic(client, slug, now), ...reviews.map(r => client.prepare(
-    `INSERT INTO specialReviews (topicSlug, reviewedAt, added, newlyDead, total, note) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(topicSlug, reviewedAt) DO UPDATE SET added = excluded.added, newlyDead = excluded.newlyDead, total = excluded.total, note = excluded.note
-     WHERE specialReviews.added IS NOT excluded.added OR specialReviews.newlyDead IS NOT excluded.newlyDead
-       OR specialReviews.total IS NOT excluded.total OR specialReviews.note IS NOT excluded.note`,
-  ).bind(slug, r.reviewed_at, r.added ?? null, r.newly_dead ?? null, r.total ?? null, r.note ?? null))]);
-  const upserted = res.slice(1).reduce((n, r) => n + (r.meta?.changes ?? 0), 0);
-  await touchSync(client, now);
-  return { upserted, skipped: reviews.length - upserted };
-}
-
-export async function deleteEntry(slug: string, seq: number) {
-  const client = await d1();
-  const r = await client.prepare("DELETE FROM specialEntries WHERE topicSlug = ? AND seq = ?").bind(slug, seq).run();
-  await touchSync(client, Date.now());
-  return { deleted: r.meta?.changes ?? 0 };
-}
-
-async function touchSync(_client: D1Like, now: number) {
+async function touchRound(now: number) {
   await setSysConfig("special_last_sync_at", String(now));
 }
+
+/** Queue entry point: one collection round over all open topics. */
+export async function runScheduledSpecialRound(now = Date.now()) {
+  const result = await runSpecialRound(await d1(), now);
+  await touchRound(now);
+  return result;
+}
+
+export const specialAdmin = {
+  /** With a slug, the topic's own sentiment limit applies to the count as well. */
+  preview: async (words: string, slug?: string) => {
+    const client = await d1();
+    const row = slug ? await client.prepare("SELECT rule FROM specialTopics WHERE slug = ?").bind(slug).first<{ rule: string | null }>() : null;
+    return previewRule(client, { ...(parseRule(row?.rule ?? null) ?? {}), all: parseRuleText(words) });
+  },
+  establish: async (input: { name: string; words: string; eventKey?: string | null }) =>
+    establishTopic(await d1(), { name: input.name, rule: { all: parseRuleText(input.words) }, eventKey: input.eventKey }),
+  setStatus: async (slug: string, status: "active" | "archived") => setTopicStatus(await d1(), slug, status),
+  updateWords: async (slug: string, words: string) => updateTopicWords(await d1(), slug, parseRuleText(words)),
+};
 
 // ─── Reads ───
 
@@ -252,15 +55,15 @@ export type SpecialEntry = {
 export type SpecialTopic = {
   slug: string; name: string; keywords: string | null; establishedAt: number | null; status: "active" | "archived" | "setting_up";
   sheetUrl: string | null; driveUrl: string | null; screenshotsUrl: string | null;
-  recomplaintRounds: number; recomplaintPending: boolean; eventKeys: string[]; createdAt: number;
+  words: string; eventKeys: string[]; createdAt: number;
   counts: { total: number; valid: number; dead: number; evidenced: number; complained: number };
   peak7d: { day: string; count: number } | null;
 };
 
 type TopicRow = {
   slug: string; name: string; keywords: string | null; establishedAt: number | null; status: string; sheetUrl: string | null;
-  driveUrl: string | null; screenshotsUrl: string | null; complainedTotal: number | null; recomplaintRounds: number | null;
-  recomplaintPending: number | null; eventKeys: string | null; createdAt: number;
+  driveUrl: string | null; screenshotsUrl: string | null; complainedTotal: number | null; rule: string | null;
+  eventKeys: string | null; createdAt: number;
 };
 
 /** 近7日峰值: busiest Beijing publish day among the last 7 days (today included). */
@@ -282,7 +85,7 @@ export async function listSpecialTopics() {
   const client = await d1();
   const [topics, entries, sync] = await Promise.all([
     client.prepare(`SELECT slug, name, keywords, establishedAt, status, sheetUrl, driveUrl, screenshotsUrl, complainedTotal,
-      recomplaintRounds, recomplaintPending, eventKeys, createdAt FROM specialTopics`).all<TopicRow>(),
+      rule, eventKeys, createdAt FROM specialTopics`).all<TopicRow>(),
     client.prepare(`SELECT topicSlug, publishedAt, linkStatus, evidenced, complained FROM specialEntries`)
       .all<{ topicSlug: string; publishedAt: number | null; linkStatus: string; evidenced: number; complained: number }>(),
     getSysConfig("special_last_sync_at"),
@@ -295,12 +98,12 @@ export async function listSpecialTopics() {
     return {
       slug: t.slug, name: t.name, keywords: t.keywords, establishedAt: t.establishedAt, status: (t.status as SpecialTopic["status"]) || "active",
       sheetUrl: t.sheetUrl, driveUrl: t.driveUrl, screenshotsUrl: t.screenshotsUrl,
-      recomplaintRounds: Number(t.recomplaintRounds ?? 0), recomplaintPending: !!t.recomplaintPending,
+      words: (rule => (rule ? ruleText(rule) : ""))(parseRule(t.rule)),
       eventKeys: t.eventKeys ? (JSON.parse(t.eventKeys) as string[]) : [], createdAt: Number(t.createdAt),
       counts: {
         total: es.length, valid: es.length - dead, dead,
         evidenced: es.filter(e => e.evidenced).length,
-        // 已投诉为累计口径（含再投诉）；Muse 没给累计值时退回已投诉条目数。
+        // 已投诉为累计口径（含再投诉）；没有累计值时退回已投诉条目数。
         complained: t.complainedTotal ?? es.filter(e => e.complained).length,
       },
       peak7d: peakDay(es.map(e => (e.publishedAt === null ? null : Number(e.publishedAt)))),

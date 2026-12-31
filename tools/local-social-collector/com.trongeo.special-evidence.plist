@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.trongeo.special-evidence</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__ROOT__/venv/bin/python</string>
+		<string>__ROOT__/evidence.py</string>
+		<string>run</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+	</dict>
+	<!-- 专项处置取证：at :55 of every collection hour, after the cloud has filed the new posts (:25 / :50).
+	     Signed-out headless browser, at most 40 minutes, so it is done before the next :05 collector run. -->
+	<key>StartCalendarInterval</key>
+	<array>
+		<dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>55</integer></dict>
+		<dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>55</integer></dict>
+		<dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>55</integer></dict>
+		<dict><key>Hour</key><integer>15</integer><key>Minute</key><integer>55</integer></dict>
+		<dict><key>Hour</key><integer>17</integer><key>Minute</key><integer>55</integer></dict>
+		<dict><key>Hour</key><integer>19</integer><key>Minute</key><integer>55</integer></dict>
+		<dict><key>Hour</key><integer>21</integer><key>Minute</key><integer>55</integer></dict>
+		<dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>55</integer></dict>
+	</array>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>__ROOT__/evidence.log</string>
+	<key>StandardErrorPath</key>
+	<string>__ROOT__/evidence-error.log</string>
+</dict>
+</plist>

@@ -11,15 +11,19 @@ import { storeMarketRows, type D1Like } from "../server/market";
 import { parseIndustryBatch } from "../server/industry-calc";
 import { parseIndustryMetrics, parseIndustrySnapshot } from "../server/industry-metrics";
 import { storeIndustryItems, type D1Like as IndustryD1 } from "../server/industry";
+import { listSpecialTasks, parseSpecialResult, saveSpecialResult, shotFile, type SpecialD1 } from "../server/special-auto";
 import { withD1Retry } from "./d1-retry";
 
 type IngestEnv = Omit<AgentReachEnv, "AI"> & {
   INGEST_TOKEN: string; AI: WorkersAiBinding;
   /** Producer on the cron worker's queue: new 行业动态 items trigger a triage right away. */
   MONITOR_QUEUE?: { send(body: unknown): Promise<void> };
+  /** 专项处置取证截图。 */
+  EVIDENCE?: { put(key: string, value: ReadableStream | null, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown> };
 };
 
 const MAX_BODY_BYTES = 48_000;
+const MAX_SHOT_BYTES = 4_000_000;
 /** External-GEO batches carry full AI answers (≈1.5 KB each, up to 100 per request). */
 const MAX_BATCH_BYTES = 1_000_000;
 export const DAILY_CAP = 20;
@@ -37,7 +41,7 @@ const LOCAL_ONLY = new Set(["weibo", "tieba", "bilibili"]);
 /** Platforms the Mac collector reports heartbeats for (Xiaohongshu is shared with Agent-Reach). */
 const LOCAL_BROWSER = new Set([...LOCAL_ONLY, "xiaohongshu"]);
 /** Heartbeat names: local platforms plus the two vendor systems read through the Mac browser. */
-const REPORT_SOURCES = new Set([...LOCAL_BROWSER, "percent", "genoptima", "market", "industry"]);
+const REPORT_SOURCES = new Set([...LOCAL_BROWSER, "percent", "genoptima", "market", "industry", "special"]);
 export const LOCAL_HEALTH_KEY = "cf_local_source_health";
 
 export function dailyCap(platform: string): number {
@@ -249,6 +253,26 @@ export default {
         ON CONFLICT(configKey) DO UPDATE SET configValue = excluded.configValue, updatedAt = excluded.updatedAt`)
         .bind(LOCAL_HEALTH_KEY, JSON.stringify(health), Math.floor(Date.now() / 1000)).run();
       return Response.json({ ok: true, health });
+    }
+    if (path === "/special/tasks" && request.method === "GET") {
+      const limit = Math.min(250, Math.max(1, Number(new URL(request.url).searchParams.get("limit")) || 40));
+      return Response.json({ tasks: await listSpecialTasks(env.HYPERDRIVE as unknown as SpecialD1, limit) });
+    }
+    if (path === "/special/result" && request.method === "POST") {
+      // One checked link; the body is its JPEG screenshot, the outcome travels in a header.
+      let result;
+      try { result = parseSpecialResult(request.headers.get("x-special-result")); }
+      catch (e) { return Response.json({ error: String((e as Error).message).slice(0, 160) }, { status: 400 }); }
+      const now = Date.now();
+      let file: string | null = null;
+      if (result.shot) {
+        const size = Number(request.headers.get("content-length") || 0);
+        if (!env.EVIDENCE) return Response.json({ error: "Evidence storage missing" }, { status: 503 });
+        if (request.headers.get("content-type") !== "image/jpeg" || size < 1000 || size > MAX_SHOT_BYTES) return Response.json({ error: "Invalid screenshot" }, { status: 400 });
+        file = shotFile(result.url, now);
+        await env.EVIDENCE.put(`special/${file}`, request.body, { httpMetadata: { contentType: "image/jpeg" } });
+      }
+      return Response.json(await saveSpecialResult(env.HYPERDRIVE as unknown as SpecialD1, result, file, now));
     }
     if (path === "/external-geo" && request.method === "POST") {
       let records: ExternalGeoRecord[];
