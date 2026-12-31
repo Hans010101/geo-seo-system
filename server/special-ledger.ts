@@ -23,7 +23,7 @@ const shotName = (url: string | null) => /^\/api\/special\/shot\/(\d{12}-[0-9a-f
 export async function ledgerEntries(client: SpecialD1, slug: string) {
   const [rows, complaints] = await Promise.all([
     client.prepare(`SELECT seq, title, platform, url, publishedAt, author, readCount, sentiment, summary, firstSeenDate, linkStatus, deadFoundAt, complained, complaintCount,
-      evidenced, screenshotUrl, note FROM specialEntries WHERE topicSlug = ? ORDER BY seq`).bind(slug).all<Record<string, any>>(),
+      evidenced, screenshotUrl, screenshotFile, note FROM specialEntries WHERE topicSlug = ? ORDER BY seq`).bind(slug).all<Record<string, any>>(),
     latestComplaints(client),
   ]);
   return rows.results.map(r => {
@@ -32,7 +32,7 @@ export async function ledgerEntries(client: SpecialD1, slug: string) {
       seq: Number(r.seq), title: r.title, platform: r.platform, url: r.url, publishedAt: r.publishedAt === null ? null : Number(r.publishedAt), author: r.author,
       readCount: r.readCount, sentiment: r.sentiment, summary: r.summary, firstSeenDate: r.firstSeenDate, dead: r.linkStatus === "dead", deadFoundAt: r.deadFoundAt,
       complained: !!r.complained, complaintCount: Number(r.complaintCount ?? 0), evidenced: !!r.evidenced, note: r.note,
-      shot: shotName(r.screenshotUrl), shotUrl: shotName(r.screenshotUrl) ? null : r.screenshotUrl,
+      shot: shotName(r.screenshotUrl), shotUrl: shotName(r.screenshotUrl) ? null : r.screenshotUrl, shotFile: r.screenshotFile,
       complaint: c && c.state !== "clear" ? { state: c.state, category: c.category ? COMPLAINT_CATEGORIES[c.category] : null, statement: c.statement, submittedAt: c.submittedAt, error: c.error, receipt: shotName(c.receipt) } : null,
     };
   });

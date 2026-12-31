@@ -1,4 +1,4 @@
-"""专项台账同步到 Google Drive：每个专项一个文件夹，内有台账表、取证截图和投诉回执。
+"""专项台账同步到 Google Drive：“舆情统计”下每个专项一个“日期-专项名”文件夹，内有台账、截图取证和投诉回执。
 
 Writes through the Google Drive app on this Mac, so no Google sign-in or key is needed here. One way only: the ledger in
 TRON GEO is the master and the tables are rewritten in place (same file, same link) whenever something changed.
@@ -26,12 +26,13 @@ from openpyxl.utils import get_column_letter
 from evidence import BJ, ROOT, SSL_CONTEXT, log, request
 
 STATE = ROOT / "drive-state.json"
-FOLDER = "专项处置台账"
+FOLDER = "舆情统计"
 SHOTS, RECEIPTS = "截图取证", "投诉回执"
 PROGRESS = {"suggested": "待确认", "queued": "排队中", "running": "投诉中", "done": "已投诉", "failed": "投诉失败", "limited": "已限制展示", "dismissed": "不投诉"}
-COLUMNS = [("序号", 6), ("标题", 48), ("平台", 10), ("原文链接", 34), ("发布时间", 16), ("作者/账号", 20), ("阅读量", 9), ("情感(1负-5正)", 8), ("摘要", 40),
-           ("首次收录", 11), ("状态", 7), ("失效发现", 11), ("投诉次数", 8), ("投诉进展", 10), ("投诉理由", 10), ("投诉说明", 34), ("投诉时间", 16),
-           ("取证截图", 10), ("投诉回执", 10), ("备注", 40)]
+# The first 16 columns are those of the tables kept by hand until 2026-12-31, in the same order.
+COLUMNS = [("序号", 6), ("标题", 60), ("平台", 11), ("原文链接", 38), ("发布时间", 16), ("作者/账号", 20), ("阅读量", 10), ("情感倾向", 9), ("摘要", 36),
+           ("首次收录日期", 13), ("状态", 9), ("失效发现时间", 13), ("是否投诉", 9), ("是否取证截图", 11), ("截图文件", 34), ("截图Drive链接", 14),
+           ("投诉次数", 9), ("投诉进展", 11), ("投诉理由", 11), ("投诉说明", 36), ("投诉时间", 16), ("投诉回执", 10), ("备注", 40)]
 
 
 def drive_root(cfg, storage=None):
@@ -66,13 +67,22 @@ def when(ms):
     return dt.datetime.fromtimestamp(ms / 1000, BJ).strftime("%Y-%m-%d %H:%M") if ms else ""
 
 
-def folder_name(topic):
-    day = when(topic["establishedAt"])[:10]
-    return f"{day} {re.sub(r'[/:]+', '-', topic['name']).strip()}".strip()
+def safe(name):
+    return re.sub(r"[/:]+", "-", name).strip()
 
 
-def shot_name(entry, file):
-    return f"{entry['seq']:04d}-{clean(entry['platform'])}-{clean(entry['title'], 20)}-{file[:12]}.jpg"
+def folder_name(base, topic):
+    """The folder the topic already has (日期-专项名), else a new one dated by its 立项 day."""
+    name = safe(topic["name"])
+    found = sorted(p.name for p in base.iterdir() if p.is_dir() and re.fullmatch(r"\d{8}-" + re.escape(name), p.name))
+    return found[0] if found else f"{when(topic['establishedAt'])[:10].replace('-', '')}-{name}"
+
+
+def shot_name(entry, file, taken):
+    """日期-序号-平台-标题, as before; a later picture of the same post gets its time added."""
+    day = entry["firstSeenDate"] or f"{file[:4]}-{file[4:6]}-{file[6:8]}"
+    name = f"{day}-{entry['seq']:03d}-{clean(entry['platform'])}-{clean(entry['title'], 20)}"
+    return f"{name}.jpg" if f"{name}.jpg" not in taken else f"{name}-{file[:12]}-{file[13:17]}.jpg"
 
 
 def file_url(file_id):
@@ -80,22 +90,22 @@ def file_url(file_id):
 
 
 def table_rows(entries, link):
-    """One row per post. link(kind, entry, file) gives (text, url) for a picture this system holds."""
+    """One row per post. link(kind, file) gives (file name, url) of a picture this system holds."""
     rows = []
     for e in entries:
         c = e.get("complaint") or {}
         progress = PROGRESS.get(c.get("state"), "")
         if e["complained"] and progress in ("", "不投诉"):
             progress = "已投诉"
-        shot = link(SHOTS, e, e["shot"]) if e.get("shot") else (("旧截图", e["shotUrl"]) if e.get("shotUrl") else ("", None))
-        receipt = link(RECEIPTS, e, c["receipt"]) if c.get("receipt") else ("", None)
-        rows.append([
-            (e["seq"], None), (e["title"], None), (e["platform"], None), (e["url"] or "", e["url"]), (when(e["publishedAt"]), None), (e["author"] or "", None),
-            (e["readCount"], None), (e["sentiment"], None), (e["summary"] or "", None), (e["firstSeenDate"] or "", None),
-            ("已失效" if e["dead"] else "有效", None), (e["deadFoundAt"] or "", None), (e["complaintCount"], None), (progress, None),
-            (c.get("category") or "", None), (c.get("statement") or "", None), (when(c.get("submittedAt")), None), shot, receipt,
-            ("；".join(x for x in (e["note"], c.get("error")) if x), None),
-        ])
+        shot, shot_url = link(SHOTS, e["shot"]) if e.get("shot") else (e.get("shotFile") or "", e.get("shotUrl"))
+        _, receipt_url = link(RECEIPTS, c["receipt"]) if c.get("receipt") else ("", None)
+        opens = lambda url, waiting: ("打开", url) if url else ("同步中" if waiting else "", None)
+        plain = [e["seq"], e["title"], e["platform"], (e["url"] or "", e["url"]), when(e["publishedAt"]), e["author"] or "", e["readCount"],
+                 f"{e['sentiment']}/5" if e["sentiment"] else "", e["summary"] or "", e["firstSeenDate"] or "", "已失效" if e["dead"] else "有效",
+                 e["deadFoundAt"] or "", "是" if e["complained"] else "否", "是" if e["evidenced"] else "否", shot, opens(shot_url, e.get("shot")),
+                 e["complaintCount"], progress, c.get("category") or "", c.get("statement") or "", when(c.get("submittedAt")), opens(receipt_url, c.get("receipt")),
+                 "；".join(x for x in (e["note"], c.get("error")) if x)]
+        rows.append([x if isinstance(x, tuple) else (x, None) for x in plain])
     return rows
 
 
@@ -153,7 +163,7 @@ def sync_topic(cfg, base, topic, state, deadline):
         raise RuntimeError(f"台账读取失败 {http}")
     entries = body["entries"]
     mine = state.setdefault(topic["slug"], {})
-    home = base / mine.setdefault("folder", folder_name(topic))
+    home = base / mine.setdefault("folder", folder_name(base, topic))
     names = mine.setdefault("files", {})
     for kind in (SHOTS, RECEIPTS):
         (home / kind).mkdir(parents=True, exist_ok=True)
@@ -162,7 +172,9 @@ def sync_topic(cfg, base, topic, state, deadline):
         for kind, file in ((SHOTS, e.get("shot")), (RECEIPTS, (e.get("complaint") or {}).get("receipt"))):
             if not file:
                 continue
-            path = home / kind / names.setdefault(file, shot_name(e, file))
+            if file not in names:
+                names[file] = shot_name(e, file, set(names.values()))
+            path = home / kind / names[file]
             if path.exists() and path.stat().st_size:
                 continue
             if time.monotonic() > deadline:
@@ -175,13 +187,13 @@ def sync_topic(cfg, base, topic, state, deadline):
                 failed += 1
                 log("shot_failed", file=file, error=str(error)[:120])
 
-    def link(kind, _entry, file):
+    def link(kind, file):
         path = home / kind / names[file]
         file_id = item_id(path) if path.exists() else None
-        return ("查看" if file_id else ("同步中" if path.exists() else ""), file_url(file_id) if file_id else None)
+        return names[file], file_url(file_id) if file_id else None
 
     rows = table_rows(entries, link)
-    table = home / f"{re.sub(r'[/:]+', '-', topic['name'])}_台账.xlsx"
+    table = home / f"舆情统计台账-{safe(topic['name'])}.xlsx"
     mark = digest([COLUMNS, rows])
     if mine.get("table") != mark or not table.exists():
         overwrite(table, workbook([("台账", COLUMNS, rows)]))
@@ -201,18 +213,18 @@ def sync_topic(cfg, base, topic, state, deadline):
 
 
 def summary(base, topics, state, ledgers):
-    columns = [("专项", 24), ("状态", 9), ("立项", 12), ("关键词", 46), ("台账", 8), ("有效", 8), ("失效", 8), ("已取证", 8), ("已投诉条数", 11), ("台账表", 9), ("文件夹", 9), ("旧台账表", 10), ("旧文件夹", 10)]
+    columns = [("专项", 24), ("状态", 9), ("立项", 12), ("关键词", 46), ("台账", 8), ("有效", 8), ("失效", 8), ("已取证", 8), ("已投诉条数", 11), ("台账表", 9), ("文件夹", 9)]
     rows = []
     for t in topics:
-        entries, mine = ledgers.get(t["slug"]), state.get(t["slug"], {})
+        entries = ledgers.get(t["slug"])
         if entries is None:
             return False
-        links, old = mine.get("links") or {}, mine.get("old") or {}
+        links = state.get(t["slug"], {}).get("links") or {}
         open_ = lambda url: ("打开", url) if url else ("", None)
         rows.append([(t["name"], None), ("已归档" if t["status"] == "archived" else "进行中", None), (when(t["establishedAt"])[:10], None), (t["words"], None),
                      (len(entries), None), (sum(not e["dead"] for e in entries), None), (sum(e["dead"] for e in entries), None),
                      (sum(e["evidenced"] for e in entries), None), (sum(e["complained"] for e in entries), None),
-                     open_(links.get("sheetUrl")), open_(links.get("driveUrl")), open_(old.get("sheetUrl")), open_(old.get("driveUrl"))])
+                     open_(links.get("sheetUrl")), open_(links.get("driveUrl"))])
     mark = digest([columns, rows])
     path = base / "专项总表.xlsx"
     if state.get("_summary") != mark or not path.exists():

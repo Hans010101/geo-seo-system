@@ -24,7 +24,7 @@ TOPIC = {"slug": "a", "name": "曾颖/相关", "status": "active", "establishedA
 def entry(seq, **extra):
     return {"seq": seq, "title": "=1+1 标题😀/甲", "platform": "微博", "url": "https://weibo.com/1/a", "publishedAt": 1798600000000, "author": "某人", "readCount": None, "sentiment": 1,
             "summary": "摘要\x00", "firstSeenDate": "2026-12-31", "dead": False, "deadFoundAt": None, "complained": False, "complaintCount": 0, "evidenced": True, "note": None,
-            "shot": None, "shotUrl": None, "complaint": None, **extra}
+            "shot": None, "shotUrl": None, "shotFile": None, "complaint": None, **extra}
 
 
 def setup(entries, ids=True):
@@ -46,18 +46,21 @@ def test_copies_once_and_rewrites_in_place():
     entries = [entry(1, shot=SHOT, complained=True, complaintCount=1, complaint={"state": "done", "category": "辱骂攻击", "statement": "说明", "submittedAt": 1798600000000, "error": None, "receipt": RECEIPT}),
                entry(2, shotUrl="https://drive.google.com/file/d/old/view", dead=True)]
     base, sent, pulled = setup(entries)
+    (base / "20261228-曾颖-相关" / d.SHOTS).mkdir(parents=True)  # the folder this topic already has
     state = {}
     assert d.sync_topic({}, base, TOPIC, state, time.monotonic() + 9)[1:] == (2, 0, 0)
-    home = base / "2026-12-30 曾颖-相关"
-    table = home / "曾颖-相关_台账.xlsx"
-    assert [p.name for p in (home / d.SHOTS).iterdir()] == ["0001-微博-11标题甲-202612311200.jpg"]
+    home = base / "20261228-曾颖-相关"
+    table = home / "舆情统计台账-曾颖-相关.xlsx"
+    assert [p.name for p in (home / d.SHOTS).iterdir()] == ["2026-12-31-001-微博-11标题甲.jpg"]
     assert len(list((home / d.RECEIPTS).iterdir())) == 1
     sheet = load_workbook(table).active
     head = [c.value for c in sheet[1]]
     row = dict(zip(head, sheet[2]))
     assert row["标题"].value.startswith("=1+1") and row["标题"].data_type == "s"
-    assert row["投诉进展"].value == "已投诉" and row["取证截图"].hyperlink.target.startswith("https://drive.google.com/file/d/id")
-    assert dict(zip(head, sheet[3]))["取证截图"].hyperlink.target.endswith("/old/view") and dict(zip(head, sheet[3]))["状态"].value == "已失效"
+    assert row["投诉进展"].value == "已投诉" and row["截图Drive链接"].hyperlink.target.startswith("https://drive.google.com/file/d/id")
+    assert dict(zip(head, sheet[3]))["截图Drive链接"].hyperlink.target.endswith("/old/view") and dict(zip(head, sheet[3]))["状态"].value == "已失效"
+    assert head[:16] == "序号 标题 平台 原文链接 发布时间 作者/账号 阅读量 情感倾向 摘要 首次收录日期 状态 失效发现时间 是否投诉 是否取证截图 截图文件 截图Drive链接".split()
+    assert row["情感倾向"].value == "1/5" and row["截图文件"].value == "2026-12-31-001-微博-11标题甲.jpg"
     assert sent[0]["slug"] == "a" and state["a"]["old"]["driveUrl"] == "https://old"
     inode, stamp = table.stat().st_ino, table.stat().st_mtime_ns
     d.sync_topic({}, base, {**TOPIC, "links": state["a"]["links"]}, state, time.monotonic() + 9)
@@ -76,7 +79,7 @@ def test_waits_for_upload_and_stops_on_time():
     state = {}
     d.sync_topic({}, base, TOPIC, state, time.monotonic() + 9)
     sheet = load_workbook(next(base.glob("*/*.xlsx"))).active
-    assert dict(zip([c.value for c in sheet[1]], sheet[2]))["取证截图"].value == "同步中" and not sent
+    assert dict(zip([c.value for c in sheet[1]], sheet[2]))["截图Drive链接"].value == "同步中" and not sent
 
 
 def test_a_missing_picture_does_not_stop_the_table():
@@ -88,6 +91,13 @@ def test_a_missing_picture_does_not_stop_the_table():
     d.log = lambda *a, **k: None
     assert d.sync_topic({}, base, TOPIC, {}, time.monotonic() + 9)[1:] == (0, 1, 0)
     assert list(base.glob("*/*.xlsx"))
+
+
+def test_names_follow_the_old_way():
+    base = Path(tempfile.mkdtemp())
+    assert d.folder_name(base, TOPIC) == "20261230-曾颖-相关"
+    first = d.shot_name(entry(7), SHOT, set())
+    assert first == "2026-12-31-007-微博-11标题甲.jpg" and d.shot_name(entry(7), RECEIPT, {first}) == "2026-12-31-007-微博-11标题甲-202612311300-bbbb.jpg"
 
 
 def test_only_the_named_account():
