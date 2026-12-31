@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.trongeo.special-complaint</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__ROOT__/venv/bin/python</string>
+		<string>__ROOT__/complaint.py</string>
+		<string>run</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+	</dict>
+	<!-- 专项处置投诉: looks at the queue every 10 minutes; a browser (without a window) starts only when something was
+	     confirmed on the page, or once a day to keep the sign-ins alive. -->
+	<key>StartInterval</key>
+	<integer>600</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>__ROOT__/complaint.log</string>
+	<key>StandardErrorPath</key>
+	<string>__ROOT__/complaint-error.log</string>
+</dict>
+</plist>

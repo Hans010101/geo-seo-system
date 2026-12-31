@@ -67,6 +67,8 @@ describe("topic rules", () => {
 describe("links and labels", () => {
   it("recognises one post behind different links", () => {
     expect(postKey("https://m.weibo.cn/detail/5381471764482906")).toBe(postKey("https://weibo.com/123/5381471764482906"));
+    expect(postKey("https://weibo.com/1610658835/RysHCy9tD")).toBe(postKey("https://m.weibo.cn/detail/5382134888139585"));
+    expect(postKey("https://weibo.com/2570732715/Rsk6Ia8ho")).toBe(postKey("https://m.weibo.cn/detail/5367504802415110"));
     expect(postKey("https://toutiao.com/w/1885429886562315")).toBe(postKey("https://www.toutiao.com/w/1885429886562315/?share=1"));
   });
   it("keeps different Baidu posts apart", () => {

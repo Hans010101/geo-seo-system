@@ -1,5 +1,6 @@
 import { COOKIE_NAME } from "@shared/const";
 import { parseRuleText } from "./special-auto";
+import { COMPLAINT_CATEGORIES, MAX_PER_CONFIRM, type ComplaintCategory } from "./special-complaints";
 import { getIndustrySettings, getIndustryStatus, listIndustry, previewTriage, setIndustryAlerts, triageIndustry } from "./industry";
 import { getCompetitorDashboard, getIndustryMarkers, getMacroDashboard } from "./industry-metrics";
 import { generateIndustryReport, getIndustryWeekly, listIndustryWeekly } from "./industry-weekly";
@@ -3237,6 +3238,7 @@ const industryRouter = router({
 
 // ==================== App Router ====================
 const specialWords = z.string().max(1000).refine(v => parseRuleText(v).length > 0, "请至少填写一个两个字以上的关键词");
+const complaintSelection = z.object({ slug: z.string().max(80), seqs: z.array(z.number().int().positive()).min(1).max(MAX_PER_CONFIRM) });
 const specialRouter = router({
   overview: protectedProcedure.query(async () => {
     const { listSpecialTopics, specialDashboard } = await import("./special-topics");
@@ -3264,6 +3266,28 @@ const specialRouter = router({
   updateWords: adminProcedure.input(z.object({ slug: z.string().max(80), words: specialWords })).mutation(async ({ input }) => {
     const { specialAdmin } = await import("./special-topics");
     return specialAdmin.updateWords(input.slug, input.words);
+  }),
+  draftComplaints: adminProcedure.input(complaintSelection).mutation(async ({ input }) => {
+    const { specialAdmin } = await import("./special-topics");
+    return specialAdmin.draftComplaints(input.slug, input.seqs);
+  }),
+  // The only way into the submission queue: an admin confirms each post with its reason.
+  confirmComplaints: adminProcedure
+    .input(z.object({
+      slug: z.string().max(80),
+      items: z.array(z.object({
+        seq: z.number().int().positive(),
+        category: z.enum(Object.keys(COMPLAINT_CATEGORIES) as [ComplaintCategory, ...ComplaintCategory[]]),
+        statement: z.string().trim().min(8, "说明至少 8 个字").max(200, "说明最多 200 字"),
+      })).min(1).max(MAX_PER_CONFIRM),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      const { specialAdmin } = await import("./special-topics");
+      return specialAdmin.confirmComplaints(input.slug, input.items, ctx.user.name || ctx.user.email || String(ctx.user.id));
+    }),
+  dismissComplaints: adminProcedure.input(complaintSelection).mutation(async ({ input }) => {
+    const { specialAdmin } = await import("./special-topics");
+    return specialAdmin.dismissComplaints(input.slug, input.seqs);
   }),
 });
 
