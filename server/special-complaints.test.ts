@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { SpecialD1 } from "./special-auto";
 import {
   claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS,
-  reviewNewPosts, saveComplaintResult, STALE_CLAIM_MS, type Reviewer,
+  queueNewViolations, reviewNewPosts, saveComplaintResult, STALE_CLAIM_MS, type Reviewer,
 } from "./special-complaints";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 
@@ -36,7 +36,8 @@ function makeDb() {
       .run(slug, seq, e.title, e.platform, e.url, e.linkStatus, e.complained, e.complained);
   };
   const rows = (sql: string) => db.prepare(sql).all().map((r: object) => ({ ...r })) as any[];
-  return { client, entry, rows };
+  const run = (sql: string) => { db.exec(sql); };
+  return { client, entry, rows, run };
 }
 const reviewer = (hit: boolean, seen: string[] = []): Reviewer => async posts => {
   seen.push(...posts.map(p => p.text));
@@ -72,7 +73,7 @@ describe("complaints", () => {
     expect(rows("SELECT state FROM specialComplaints")).toEqual([{ state: "suggested" }]);
   });
 
-  it("never hands the Mac anything an admin has not confirmed", async () => {
+  it("leaves old posts to the admin and hands over what was confirmed", async () => {
     const { client, entry } = makeDb();
     entry("a", 1, 1);
     await reviewNewPosts(client, reviewer(true), 48, NOW);
@@ -151,6 +152,23 @@ describe("complaints", () => {
     await saveComplaintResult(client, { id: t.id, status: "limited", note: "微博已限制展示", shot: false }, null, NOW);
     expect(rows("SELECT state, error FROM specialComplaints")).toEqual([{ state: "limited", error: "微博已限制展示" }]);
     expect(rows("SELECT linkStatus s, complained c FROM specialEntries")).toEqual([{ s: "valid", c: 0 }]);
+  });
+
+  it("files new violations by itself once the screenshot is kept, and nothing else", async () => {
+    const { client, entry, rows, run } = makeDb();
+    [1, 2, 3, 4, 5, 6].forEach(n => entry("a", n, n));
+    run("UPDATE specialEntries SET firstSeenDate = '2026-12-31', evidenced = 1");
+    run("UPDATE specialEntries SET firstSeenDate = '2026-12-20' WHERE seq = 2"); // an old post waits for the admin
+    run("UPDATE specialEntries SET evidenced = 0 WHERE seq = 3");
+    await reviewNewPosts(client, async posts => posts.map(p => ({ i: p.i, category: p.i === 5 ? null : "abuse" as const, basis: "傻X", statement: p.i === 5 ? "" : "正文用脏话辱骂当事人" })), 48, NOW);
+    run("UPDATE specialEntries SET linkStatus = 'dead' WHERE seq = 4");
+    await dismissComplaints(client, "a", [5], NOW);
+    expect((await complaintQueue(client, NOW)).queued).toEqual({ 微博: 1 });
+    expect(rows("SELECT url, confirmedBy FROM specialComplaints WHERE state = 'queued'")).toEqual([{ url: "https://m.weibo.cn/detail/5000000000001", confirmedBy: "auto" }]);
+    expect(rows("SELECT state FROM specialComplaints ORDER BY url").map(r => r.state)).toEqual(["queued", "suggested", "suggested", "suggested", "dismissed", "clear"]);
+    run("UPDATE specialEntries SET evidenced = 1 WHERE seq = 3");
+    expect(await queueNewViolations(client, NOW)).toBe(1);
+    expect(await queueNewViolations(client, NOW)).toBe(0);
   });
 
   it("remembers posts read for 再投诉 that break no rule", async () => {
