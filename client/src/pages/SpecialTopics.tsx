@@ -498,7 +498,7 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
   );
 }
 
-type Filing = { category: string; statement: string; basis: string; clear?: boolean };
+type Filing = { category: string; statement: string; basis: string; clear?: boolean; doubtful?: boolean };
 
 /** A request to check, not a claim: what goes with a reason the admin picked when the model found no violation. */
 const askToCheck = (category: string) => `请核实这条内容是否涉及${CATEGORIES.find(([v]) => v === category)?.[1] ?? "违规"}。`;
@@ -510,14 +510,17 @@ const askToCheck = (category: string) => `请核实这条内容是否涉及${CAT
  */
 function ComplaintDialog({ slug, entries, clean, onClose, onDone }: { slug: string; entries: Entry[]; clean?: Entry[]; onClose: () => void; onDone: () => void }) {
   const utils = trpc.useUtils();
-  const [listed, setList] = useState(() => [...entries, ...(clean ?? [])]);
+  const [listed] = useState(() => [...entries, ...(clean ?? [])]);
   const [taken, setTaken] = useState<Set<number>>(new Set());
+  // Every post with a quoted violation is ticked from the start; the admin unticks what should be left alone.
+  const [off, setOff] = useState<Set<number>>(new Set());
   const [showClean, setShowClean] = useState(false);
   const [form, setForm] = useState<Record<number, Filing>>(() => Object.fromEntries(listed.map(e => [e.seq,
-    { category: e.complaint?.category ?? "", statement: e.complaint?.statement ?? "", basis: e.complaint?.basis ?? "", clear: e.complaint?.state === "clear" }])));
+    { category: e.complaint?.category ?? "", statement: e.complaint?.statement ?? "", basis: e.complaint?.basis ?? "", clear: e.complaint?.state === "clear", doubtful: !!e.complaint?.doubtful }])));
   const set = (seq: number, patch: Partial<Filing>) => setForm(prev => ({ ...prev, [seq]: { ...prev[seq], ...patch } }));
   const draft = trpc.special.draftComplaints.useMutation();
   const confirm = trpc.special.confirmComplaints.useMutation();
+  const leave = trpc.special.dismissComplaints.useMutation();
   const [unread] = useState(() => entries.filter(e => !e.complaint?.statement && !isClean(e)).map(e => e.seq));
   const [read, setRead] = useState(0);
   const [reading, setReading] = useState(unread.length > 0);
@@ -530,7 +533,7 @@ function ComplaintDialog({ slug, entries, clean, onClose, onDone }: { slug: stri
         for (let i = 0; i < unread.length && !stopped.current; i += MAX_SELECTED) {
           const rows = await draft.mutateAsync({ slug, seqs: unread.slice(i, i + MAX_SELECTED) });
           setForm(prev => ({ ...prev, ...Object.fromEntries(rows.filter(r => !prev[r.seq]?.statement)
-            .map(r => [r.seq, { category: r.category ?? "", statement: r.statement, basis: r.basis, clear: !r.category }])) }));
+            .map(r => [r.seq, { category: r.category ?? "", statement: r.statement, basis: r.basis, clear: !r.category, doubtful: r.doubtful }])) }));
           setRead(Math.min(unread.length, i + MAX_SELECTED));
         }
       } catch (e) { toast.error((e as Error).message); }
@@ -542,7 +545,7 @@ function ComplaintDialog({ slug, entries, clean, onClose, onDone }: { slug: stri
   const send = async () => {
     stopped.current = true;
     setSending(true);
-    const items = list.map(e => ({ seq: e.seq, category: form[e.seq].category as "abuse", statement: form[e.seq].statement.trim() }));
+    const items = on.map(e => ({ seq: e.seq, category: form[e.seq].category as "abuse", statement: form[e.seq].statement.trim() }));
     let queued = 0;
     const refused: { seq: number; reason: string }[] = [];
     try {
@@ -551,6 +554,9 @@ function ComplaintDialog({ slug, entries, clean, onClose, onDone }: { slug: stri
         queued += r.queued;
         refused.push(...r.refused);
       }
+      // Unticked under 再投诉: not offered again.
+      const left = clean ? list.filter(e => off.has(e.seq)).map(e => e.seq) : [];
+      for (let i = 0; i < left.length; i += MAX_SELECTED) await leave.mutateAsync({ slug, seqs: left.slice(i, i + MAX_SELECTED) });
     } catch (e) { toast.error((e as Error).message); }
     await utils.special.invalidate();
     if (queued) toast.success(`${queued} 条已排队`);
@@ -565,27 +571,31 @@ function ComplaintDialog({ slug, entries, clean, onClose, onDone }: { slug: stri
     return { ...prev, [seq]: { ...f, category, statement: f.clear && !own ? askToCheck(category) : f.statement } };
   });
   const close = () => { if (read) void utils.special.invalidate(); onClose(); };
-  const ready = list.length > 0 && list.every(e => form[e.seq].category && form[e.seq].statement.trim().length >= 8);
+  const on = list.filter(e => !off.has(e.seq));
+  const toggle = (seq: number) => setOff(prev => { const next = new Set(prev); if (!next.delete(seq)) next.add(seq); return next; });
+  const ready = on.length > 0 && on.every(e => form[e.seq].category && form[e.seq].statement.trim().length >= 8);
   return (
     <Dialog open onOpenChange={v => !v && close()}>
       <DialogContent className="max-w-2xl sm:max-w-2xl">
-        <DialogHeader><DialogTitle className="flex items-center gap-3">再投诉 {list.length} 条
+        <DialogHeader><DialogTitle className="flex items-center gap-3">再投诉 {on.length} 条
           {reading && <span className="flex items-center gap-1 text-sm font-normal text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />核对中 {read}/{unread.length}</span>}</DialogTitle></DialogHeader>
         <div className="max-h-[60vh] min-w-0 space-y-3 overflow-y-auto pr-1">
           {list.map(e => {
             const f = form[e.seq];
             const waiting = reading && !f.statement && !f.clear;
             return (
-              <div key={e.seq} className="min-w-0 rounded-md border p-3 space-y-2 text-sm">
+              <div key={e.seq} className={`min-w-0 rounded-md border p-3 space-y-2 text-sm ${off.has(e.seq) ? "opacity-50" : ""}`}>
                 <div className="flex items-start gap-2">
+                  <Checkbox checked={!off.has(e.seq)} onCheckedChange={() => toggle(e.seq)} aria-label={`投诉 ${e.seq}`} className="mt-0.5" />
                   <a href={e.url ?? undefined} target="_blank" rel="noreferrer" className="min-w-0 flex-1 line-clamp-2 break-words hover:text-primary">{e.title}</a>
-                  <button aria-label={`移除 ${e.seq}`} onClick={() => taken.has(e.seq) ? setTaken(new Set(Array.from(taken).filter(x => x !== e.seq))) : setList(listed.filter(x => x.seq !== e.seq))} className="text-muted-foreground hover:text-foreground"><X className="h-4 w-4" /></button>
+                  {taken.has(e.seq) && <button aria-label={`移除 ${e.seq}`} onClick={() => setTaken(new Set(Array.from(taken).filter(x => x !== e.seq)))} className="text-muted-foreground hover:text-foreground"><X className="h-4 w-4" /></button>}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
                   <span>{e.platform}</span>
                   {e.complained && <span>已投 {Math.max(1, e.complaintCount)} 次</span>}
                   {waiting && <span className="flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" />核对中</span>}
                   {f.clear && <span className="text-amber-700">未见违规</span>}
+                  {f.doubtful && !f.clear && <span className="text-amber-700">疑似</span>}
                   {f.basis && <span className="min-w-0 break-words">“{f.basis}”</span>}
                 </div>
                 <div className="flex items-start gap-2">
@@ -608,7 +618,7 @@ function ComplaintDialog({ slug, entries, clean, onClose, onDone }: { slug: stri
                 <div key={e.seq} className="flex items-center gap-3 border-t py-2">
                   <span className="shrink-0 text-xs text-muted-foreground">{e.platform}</span>
                   <a href={e.url ?? undefined} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:text-primary">{e.title}</a>
-                  <button aria-label={`投诉 ${e.seq}`} onClick={() => setTaken(new Set(taken).add(e.seq))}
+                  <button aria-label={`单独投诉 ${e.seq}`} onClick={() => setTaken(new Set(taken).add(e.seq))}
                     className="shrink-0 text-primary hover:underline">再投诉</button>
                 </div>
               ))}

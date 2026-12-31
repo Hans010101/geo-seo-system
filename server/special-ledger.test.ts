@@ -11,7 +11,7 @@ const LINKS = { slug: "a", sheetUrl: `https://docs.google.com/spreadsheets/d/${I
 
 function makeDb() {
   const db = new DatabaseSync(":memory:");
-  for (const f of ["special-topics", "special-complaints"]) db.exec(readFileSync(`scripts/${f}.sql`, "utf8"));
+  for (const f of ["special-topics", "special-complaints", "special-post-texts"]) db.exec(readFileSync(`scripts/${f}.sql`, "utf8"));
   for (const line of readFileSync("scripts/special-topics-auto.sql", "utf8").split("\n")) if (/^ALTER TABLE/.test(line)) db.exec(line);
   const stmt = (sql: string, args: unknown[] = []): any => ({
     bind: (...v: unknown[]) => stmt(sql, v), all: async () => ({ results: db.prepare(sql).all(...(args as never[])).map((r: object) => ({ ...r })) }),

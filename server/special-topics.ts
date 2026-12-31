@@ -37,7 +37,7 @@ export async function runScheduledSpecialRound(now = Date.now()) {
   const client = await d1();
   const result = await runSpecialRound(client, now);
   await touchRound(now);
-  const complaints = await reviewNewPosts(client, await modelReviewer(), 48, now)
+  const complaints = await reviewNewPosts(client, await modelReviewer(), 96, now)
     .catch(error => ({ error: String((error as Error).message).slice(0, 200) }));
   const events = await refreshNewEvents(client, now).catch(error => ({ error: String((error as Error).message).slice(0, 200) }));
   return { ...result, complaints, events };

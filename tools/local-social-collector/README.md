@@ -74,3 +74,8 @@ ROOT="$HOME/Library/Application Support/TronGeo/local-social-collector"
 - 单向同步：以 TRON GEO 台账为准，在表格里手改的内容下次会被覆盖；表格原位更新，链接不变。Drive 里的文件不会被删除。
 - 同步后专项页的“Google 台账表 / Drive 文件夹 / 截图取证”指向新位置；旧位置记在 `drive-state.json`。
 - 手动跑一个专项：`drive_sync.py run --topic <slug>`；日志在 `drive.log`。
+
+## 投诉核对读全文
+
+- `evidence.py` 截图和复查时，把微博、头条帖子的正文存到 `specialPostTexts`；取不到的最多试 3 次。
+- 核对优先读全文；以前判“未见违规”的，拿到全文后自动重判一次。“疑似”不会自动投，要在页面确认。

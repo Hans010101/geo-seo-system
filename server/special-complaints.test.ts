@@ -1,10 +1,10 @@
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { SpecialD1 } from "./special-auto";
+import { listSpecialTasks, postKey, type SpecialD1 } from "./special-auto";
 import {
   claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS,
-  queueNewViolations, reviewNewPosts, saveComplaintResult, STALE_CLAIM_MS, type Reviewer,
+  queueNewViolations, reviewNewPosts, saveComplaintResult, savePostText, STALE_CLAIM_MS, type Reviewer,
 } from "./special-complaints";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 
@@ -18,6 +18,7 @@ function makeDb() {
   db.exec("CREATE TABLE monitor_articles (id INTEGER PRIMARY KEY, url TEXT, title TEXT, contentMd TEXT, createdAt INTEGER)");
   db.exec(readFileSync("scripts/special-topics-auto.sql", "utf8"));
   db.exec(readFileSync("scripts/special-complaints.sql", "utf8"));
+  db.exec(readFileSync("scripts/special-post-texts.sql", "utf8"));
   type Bound = { sql: string; args: unknown[] };
   const exec = ({ sql, args }: Bound) => ({ meta: { changes: Number(db.prepare(sql).run(...(args as never[])).changes) } });
   const stmt = (sql: string, args: unknown[] = []): any => ({
@@ -34,14 +35,16 @@ function makeDb() {
     const e = { title: "他是个骗子傻X", platform: "微博", url: `https://m.weibo.cn/detail/${5_000_000_000_000 + id}`, linkStatus: "valid", complained: 0, ...extra } as any;
     db.prepare("INSERT INTO specialEntries (topicSlug, seq, title, platform, url, linkStatus, complained, complaintCount, evidenced, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1)")
       .run(slug, seq, e.title, e.platform, e.url, e.linkStatus, e.complained, e.complained);
+    // Its page was tried and showed nothing.
+    if (e.read !== false) db.prepare("INSERT OR IGNORE INTO specialPostTexts (postKey, text, readAt) VALUES (?, '', 1)").run(postKey(e.url));
   };
   const rows = (sql: string) => db.prepare(sql).all().map((r: object) => ({ ...r })) as any[];
   const run = (sql: string) => { db.exec(sql); };
   return { client, entry, rows, run };
 }
-const reviewer = (hit: boolean, seen: string[] = []): Reviewer => async posts => {
+const reviewer = (hit: boolean, seen: string[] = [], doubtful = false): Reviewer => async posts => {
   seen.push(...posts.map(p => p.text));
-  return posts.map(p => (hit ? { i: p.i, category: "abuse" as const, basis: "傻X", statement: "正文辱骂当事人" } : { i: p.i, category: null, basis: "", statement: "" }));
+  return posts.map(p => (hit ? { i: p.i, category: "abuse" as const, basis: "傻X", statement: "正文辱骂当事人", doubtful } : { i: p.i, category: null, basis: "", statement: "", doubtful: false }));
 };
 
 describe("reading a post", () => {
@@ -55,7 +58,63 @@ describe("reading a post", () => {
     expect(say([{ i: 0, category: "rude", basis: "傻X", statement: "正文用脏话辱骂他人" }])[0].category).toBeNull();
     expect(say([{ i: 0, category: "false", basis: "傻X", statement: "与事实不符请处理" }])[0].category).toBeNull();
   });
+  it("does not blame a repost for somebody else's words", () => {
+    const repost = [{ i: 0, platform: "微博", author: null, text: "路人甲\n刚刚 来自 iPhone\n说得对//@乙:他真是个傻X\n@丙: 不要脸的东西\n1\n2" }];
+    const judge = (basis: string) => parseReviews(JSON.stringify([{ i: 0, category: "abuse", sure: true, basis, statement: "正文用脏话辱骂他人" }]), repost)[0].category;
+    expect([judge("傻X"), judge("不要脸的东西"), judge("说得对")]).toEqual([null, null, "abuse"]);
+  });
+  it("marks what the reviewer is not sure of", () => {
+    const found = { i: 0, category: "abuse", basis: "傻X", statement: "正文用脏话辱骂他人" };
+    expect(say([{ ...found, sure: true }])[0].doubtful).toBe(false);
+    expect(say([found])[0].doubtful).toBe(true);
+  });
   it("rejects an answer that is not a list", () => expect(() => parseReviews("抱歉", posts)).toThrow());
+});
+
+describe("the full text", () => {
+  const url = "https://www.toutiao.com/article/7000000000000000001/";
+  const add = (t: ReturnType<typeof makeDb>) => t.entry("a", 1, 1, { platform: "头条", url, title: "月 日，孙宇晨突然", read: false });
+  it("is asked of the Mac, waited for, and read instead of the short title", async () => {
+    const t = makeDb();
+    add(t);
+    expect(await listSpecialTasks(t.client, 9, NOW)).toMatchObject([{ url, text: true }]);
+    const seen: string[] = [];
+    expect(await reviewNewPosts(t.client, reviewer(false, seen), 48, NOW)).toMatchObject({ reviewed: 0 });
+    await savePostText(t.client, { url, text: "全文 ".repeat(50) }, NOW);
+    expect((await listSpecialTasks(t.client, 9, NOW))[0].text).toBeUndefined();
+    await reviewNewPosts(t.client, reviewer(false, seen), 48, NOW + 1);
+    expect(seen).toEqual([expect.stringContaining("全文 全文")]);
+  });
+  it("brings an old 未见违规 back for one more reading", async () => {
+    const t = makeDb();
+    add(t);
+    await draftComplaints(t.client, "a", [1], reviewer(false), NOW);
+    expect(Array.from((await latestComplaints(t.client)).values())[0].state).toBe("clear");
+    await savePostText(t.client, { url, text: "全文里骂人傻X" }, NOW + 1);
+    expect((await latestComplaints(t.client)).size).toBe(0);
+    expect(await reviewNewPosts(t.client, reviewer(true), 48, NOW + 2)).toMatchObject({ reviewed: 1, suggested: 1 });
+    expect(t.rows("SELECT state FROM specialComplaints")).toEqual([{ state: "suggested" }]);
+    expect(await reviewNewPosts(t.client, reviewer(true), 48, NOW + 3)).toMatchObject({ reviewed: 0 });
+  });
+  it("keeps the text when a later visit shows nothing, and stops asking after three empty ones", async () => {
+    const t = makeDb();
+    add(t);
+    const H = 3_600_001;
+    for (let i = 0; i < 3; i++) await savePostText(t.client, { url, text: "" }, NOW + i * H);
+    expect((await listSpecialTasks(t.client, 9, NOW + 5 * H))[0].text).toBeUndefined();
+    await savePostText(t.client, { url, text: "正文" }, NOW);
+    await savePostText(t.client, { url, text: "" }, NOW);
+    expect(t.rows("SELECT text FROM specialPostTexts")).toEqual([{ text: "正文" }]);
+    await expect(savePostText(t.client, { url: "javascript:1", text: "x" })).rejects.toThrow();
+  });
+  it("never files a 疑似 post by itself", async () => {
+    const t = makeDb();
+    t.entry("a", 1, 1);
+    t.run("UPDATE specialEntries SET evidenced = 1, firstSeenDate = '2026-12-31'");
+    await reviewNewPosts(t.client, reviewer(true, [], true), 48, NOW);
+    expect(await queueNewViolations(t.client, NOW)).toBe(0);
+    expect(Array.from((await latestComplaints(t.client)).values())[0]).toMatchObject({ state: "suggested", doubtful: true });
+  });
 });
 
 describe("complaints", () => {
