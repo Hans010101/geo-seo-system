@@ -22,6 +22,9 @@
       "service": "geo-seo-system-chinese-social-browser"
     }
   ],
+  "r2_buckets": [
+    { "binding": "EVIDENCE", "bucket_name": "geo-seo-special-evidence" }
+  ],
   "d1_databases": [
     {
       "binding": "HYPERDRIVE",

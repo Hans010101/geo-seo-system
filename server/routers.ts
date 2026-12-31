@@ -1,4 +1,5 @@
 import { COOKIE_NAME } from "@shared/const";
+import { parseRuleText } from "./special-auto";
 import { getIndustrySettings, getIndustryStatus, listIndustry, previewTriage, setIndustryAlerts, triageIndustry } from "./industry";
 import { getCompetitorDashboard, getIndustryMarkers, getMacroDashboard } from "./industry-metrics";
 import { generateIndustryReport, getIndustryWeekly, listIndustryWeekly } from "./industry-weekly";
@@ -3235,6 +3236,7 @@ const industryRouter = router({
 });
 
 // ==================== App Router ====================
+const specialWords = z.string().max(1000).refine(v => parseRuleText(v).length > 0, "请至少填写一个两个字以上的关键词");
 const specialRouter = router({
   overview: protectedProcedure.query(async () => {
     const { listSpecialTopics, specialDashboard } = await import("./special-topics");
@@ -3244,6 +3246,24 @@ const specialRouter = router({
   entries: protectedProcedure.input(z.object({ slug: z.string().max(80) })).query(async ({ input }) => {
     const { listSpecialEntries } = await import("./special-topics");
     return listSpecialEntries(input.slug);
+  }),
+  preview: adminProcedure.input(z.object({ words: specialWords, slug: z.string().max(80).optional() })).query(async ({ input }) => {
+    const { specialAdmin } = await import("./special-topics");
+    return specialAdmin.preview(input.words, input.slug);
+  }),
+  establish: adminProcedure
+    .input(z.object({ name: z.string().trim().min(2).max(30), words: specialWords, eventKey: z.string().trim().max(80).nullish() }))
+    .mutation(async ({ input }) => {
+      const { specialAdmin } = await import("./special-topics");
+      return specialAdmin.establish(input);
+    }),
+  setStatus: adminProcedure.input(z.object({ slug: z.string().max(80), status: z.enum(["active", "archived"]) })).mutation(async ({ input }) => {
+    const { specialAdmin } = await import("./special-topics");
+    return specialAdmin.setStatus(input.slug, input.status);
+  }),
+  updateWords: adminProcedure.input(z.object({ slug: z.string().max(80), words: specialWords })).mutation(async ({ input }) => {
+    const { specialAdmin } = await import("./special-topics");
+    return specialAdmin.updateWords(input.slug, input.words);
   }),
 });
 

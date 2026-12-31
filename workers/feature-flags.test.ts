@@ -16,7 +16,7 @@ function envWith(overrides: Record<string, string> = {}) {
         // are asserted in their own tests, so the schedule assertions below see the batch without them.
         sendBatch: async (messages: Array<{ body: QueueTask }>) => {
           allBatches.push(messages);
-          const rest = messages.filter(m => m.body.kind !== "brief_request" && m.body.kind !== "industry_triage");
+          const rest = messages.filter(m => m.body.kind !== "brief_request" && m.body.kind !== "industry_triage" && m.body.kind !== "special_collect");
           if (rest.length) await sendBatch(rest);
         },
       },
@@ -165,6 +165,7 @@ describe("Cloudflare migration feature flags", () => {
       const env = envWith();
       await enqueueScheduledMonitor(Date.UTC(2026, 10, 9, 5, minute), env.env);
       expect(env.allBatches[0]).toContainEqual({ body: expect.objectContaining({ kind: "industry_triage" }) });
+      expect(env.allBatches[0]).toContainEqual({ body: expect.objectContaining({ kind: "special_collect" }), delaySeconds: 600 });
     }
     const friday = envWith();
     await enqueueScheduledMonitor(Date.UTC(2026, 10, 12, 19, 40), friday.env); // Fri 11-13 03:40 Beijing

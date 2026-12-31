@@ -50,3 +50,11 @@ ROOT="$HOME/Library/Application Support/TronGeo/local-social-collector"
 
 修改 `collector.py` 后运行 `tools/local-social-collector/install.sh` 同步到运行目录并重载计划任务。
 入库上限：微博 300、贴吧 40、B站 80、小红书 80、百分点 800 条/天（`workers/agent-reach-ingest.ts` 的 `PLATFORM_DAILY_CAPS`）。
+
+## 专项处置取证（evidence.py）
+
+- 每个采集时段的 :55 运行，最长 40 分钟；从云端领任务（`/special/tasks`），给台账新帖截图、复查旧链接，再把结果和截图传回（`/special/result`）。
+- 用不登录的无头浏览器，不碰采集用的登录资料；日志在 `evidence.log`。
+- 判定：页面明说已删除才算失效；只有 404（或 X 显示“未找到”、头条跳回首页）要连续两次；登录墙、验证码、打不开都不算失效，也不算取证。
+- 近 7 天的帖子每天复查一次，更早的每周一次。
+- 手动看一条（不上传）：`evidence.py try 链接 平台 out.jpg`

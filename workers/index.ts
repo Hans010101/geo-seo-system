@@ -23,6 +23,7 @@ import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { sql } from "drizzle-orm";
 import { COOKIE_NAME } from "../shared/const";
 import { SECURITY_HEADERS } from "../shared/security-headers";
+import { SHOT_NAME } from "../server/special-auto";
 import {
   appRouter,
   runCloudflareGeoWeeklyShard,
@@ -78,8 +79,8 @@ export interface Env {
     run(model: string, input: Record<string, unknown>): Promise<unknown>;
   };
   HYPERDRIVE?: HyperdriveBinding;
-  /** 专项处置同步口令（Muse 推送用，Pages Secret）。 */
-  SPECIAL_SYNC_TOKEN?: string;
+  /** 专项处置取证截图。 */
+  EVIDENCE?: { get(key: string): Promise<{ body: ReadableStream } | null> };
   CHINESE_SOCIAL_BROWSER?: Fetcher;
 }
 
@@ -224,44 +225,15 @@ app.post("/api/geo/execute-round", async (c) => {
   });
 });
 
-// ─── 专项处置同步（Muse → TRONGEO，Bearer 口令；只写专项镜像表） ───
-async function specialSync(c: any, work: (m: typeof import("../server/special-topics")) => Promise<Record<string, unknown>>) {
-  const m = await import("../server/special-topics");
-  if (!c.env.SPECIAL_SYNC_TOKEN) return c.json({ ok: false, error: "sync not configured" }, 503);
-  if (!m.syncAuthorized(c.req.header("authorization"), c.env.SPECIAL_SYNC_TOKEN)) return c.json({ ok: false, error: "unauthorized" }, 401);
-  try {
-    const result = await work(m);
-    return c.json({ ok: true, ...result, server_time: Date.now() });
-  } catch (e: any) {
-    if (e instanceof m.SyncValidationError) return c.json({ ok: false, error: "invalid payload", details: e.details }, 400);
-    console.log(JSON.stringify({ event: "special_sync.failed", error: String(e?.message || e).slice(0, 300) }));
-    return c.json({ ok: false, error: "sync failed" }, 500);
-  }
-}
-const readJson = async (c: any) => {
-  const body = await c.req.json().catch(() => undefined);
-  return body;
-};
-const syncSlug = (c: any, m: typeof import("../server/special-topics")) => {
-  const r = m.topicSchema.shape.slug.safeParse(c.req.param("slug"));
-  if (!r.success) throw new m.SyncValidationError([{ index: null, field: "slug", message: r.error.issues[0]?.message || "slug 无效" }]);
-  return r.data;
-};
-app.post("/api/sync/topics", c => specialSync(c, async m => m.upsertTopics(m.parseBatch(m.topicSchema, await readJson(c), "topics", 50))));
-app.post("/api/sync/topics/:slug/entries", c => specialSync(c, async m => {
-  const slug = syncSlug(c, m);
-  return m.upsertEntries(slug, m.parseBatch(m.entrySchema, await readJson(c), "entries", 2000));
-}));
-app.post("/api/sync/topics/:slug/reviews", c => specialSync(c, async m => {
-  const slug = syncSlug(c, m);
-  return m.addReviews(slug, m.parseBatch(m.reviewSchema, await readJson(c), "reviews", 500));
-}));
-app.delete("/api/sync/topics/:slug/entries/:seq", c => specialSync(c, async m => {
-  const slug = syncSlug(c, m);
-  const seq = Number(c.req.param("seq"));
-  if (!Number.isInteger(seq) || seq <= 0) throw new m.SyncValidationError([{ index: null, field: "seq", message: "序号须为正整数" }]);
-  return m.deleteEntry(slug, seq);
-}));
+// ─── 专项处置取证截图（登录后可看） ───
+app.get("/api/special/shot/:file", async (c) => {
+  if (!(await authenticateRequestCf(c))) return c.json({ error: "unauthorized" }, 401);
+  const file = c.req.param("file");
+  if (!SHOT_NAME.test(file)) return c.json({ error: "not found" }, 404);
+  const object = await c.env.EVIDENCE?.get(`special/${file}`);
+  if (!object) return c.json({ error: "not found" }, 404);
+  return new Response(object.body, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=86400" } });
+});
 
 // ─── Model trials (streamed) ───
 // 早晚报样稿 / 分拣试跑 call a model for 30–150s; stream like execute-round so the request is not cut at ~120s.
