@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { listSpecialTasks, postKey, type SpecialD1 } from "./special-auto";
 import {
-  claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, fileComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS,
+  claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, fileComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS, RULES_SINCE,
   queueNewViolations, queueRequested, reviewNewPosts, saveComplaintResult, savePostText, STALE_CLAIM_MS, type Reviewer,
 } from "./special-complaints";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 
-const NOW = Date.UTC(2026, 11, 31, 4);
+const NOW = Date.UTC(2026, 11, 31, 15, 30); // after RULES_SINCE
 const item = (seq: number) => ({ seq, category: "abuse" as const, statement: "正文使用脏话辱骂当事人，属人身攻击。" });
 
 function makeDb() {
@@ -173,6 +173,16 @@ describe("one press of 再投诉", () => {
   });
 });
 
+describe("changed rules", () => {
+  it("read an older 未见违规 once more", async () => {
+    const t = makeDb();
+    t.entry("a", 1, 1);
+    await reviewNewPosts(t.client, reviewer(false), 48, RULES_SINCE - 1);
+    expect(await reviewNewPosts(t.client, reviewer(false), 48, RULES_SINCE)).toMatchObject({ reviewed: 1 });
+    expect(await reviewNewPosts(t.client, reviewer(false), 48, RULES_SINCE + 1)).toMatchObject({ reviewed: 0 });
+  });
+});
+
 describe("complaints", () => {
   it("reads each post once, whatever topic or link it came under", async () => {
     const { client, entry, rows } = makeDb();
@@ -208,7 +218,7 @@ describe("complaints", () => {
     const done = { id: t.id, status: "done" as const, note: "", shot: true };
     expect(await saveComplaintResult(client, done, "202612311200-aaaaaaaaaaaaaaaaaaaaaaaa.jpg", NOW)).toEqual({ updated: 1 });
     expect(await saveComplaintResult(client, done, null, NOW)).toEqual({ updated: 0 });
-    expect(rows("SELECT complained, complaintCount c, note FROM specialEntries")).toEqual(Array(2).fill({ complained: 1, c: 1, note: "12-31 12:00 微博投诉（辱骂攻击）已提交" }));
+    expect(rows("SELECT complained, complaintCount c, note FROM specialEntries")).toEqual(Array(2).fill({ complained: 1, c: 1, note: "12-31 23:30 微博投诉（辱骂攻击）已提交" }));
     expect(rows("SELECT complainedTotal t FROM specialTopics ORDER BY slug")).toEqual([{ t: 6 }, { t: null }]);
     expect(Array.from((await latestComplaints(client)).values())[0]).toMatchObject({ state: "done", receipt: "/api/special/shot/202612311200-aaaaaaaaaaaaaaaaaaaaaaaa.jpg" });
     // 再投诉: not within three days, then as a second round.
