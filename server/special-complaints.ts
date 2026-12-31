@@ -90,7 +90,7 @@ async function pageReads(client: SpecialD1): Promise<Map<string, PageRead>> {
 }
 
 /** When the wording of reviewPrompt last changed what counts; a 未见违规 from before is read again. Never in the future: posts would be read over and over. */
-export const RULES_SINCE = Date.UTC(2026, 11, 31, 14, 39);
+export const RULES_SINCE = Date.UTC(2026, 11, 31, 15, 11);
 /** 未见违规 decided before the page's full text was there, or under older rules. */
 const outdated = (r: { postKey: string; state: string; updatedAt: number }, pages: Map<string, PageRead>) =>
   r.state === "clear" && (Number(r.updatedAt) < RULES_SINCE || (!!pages.get(r.postKey)?.full && pages.get(r.postKey)!.readAt > Number(r.updatedAt)));
