@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { listSpecialTasks, postKey, type SpecialD1 } from "./special-auto";
 import {
-  claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, fileComplaints, latestComplaints, markFiled, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS, RULES_SINCE,
+  claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, fileComplaints, latestComplaints, markFiled, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS, RULES_SINCE, TARGET_SINCE,
   queueNewViolations, queueRequested, reviewNewPosts, saveComplaintResult, savePostText, STALE_CLAIM_MS, type Reviewer,
 } from "./special-complaints";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 
-const NOW = Date.UTC(2026, 11, 31, 15, 30); // after RULES_SINCE
+const NOW = Date.UTC(2027, 0, 1, 4, 30); // after TARGET_SINCE
 const item = (seq: number) => ({ seq, category: "abuse" as const, statement: "正文使用脏话辱骂当事人，属人身攻击。" });
 
 function makeDb() {
@@ -62,7 +62,7 @@ describe("X: prepared here, filed by a person", () => {
   });
   it("is never handed to the Mac: not as a new post, not by 再投诉", async () => {
     const t = await setup();
-    t.run("UPDATE specialEntries SET evidenced = 1, firstSeenDate = '2026-12-31'");
+    t.run("UPDATE specialEntries SET evidenced = 1, firstSeenDate = '2027-01-01'");
     await reviewNewPosts(t.client, reviewer(true), 48, NOW);
     expect(await fileComplaints(t.client, "a", "me", reviewer(true), undefined, NOW)).toMatchObject({ queued: 0, left: 0 });
     expect(await queueNewViolations(t.client, NOW)).toBe(0);
@@ -92,14 +92,14 @@ describe("X: prepared here, filed by a person", () => {
     expect(await markFiled(t.client, "a", 1, "me", NOW)).toEqual({ filed: 0 });
   });
   it("takes only what X has a rule against", () => {
-    const judge = (category: string) => parseReviews(JSON.stringify([{ i: 0, category, basis: "不要脸", statement: "“不要脸”侮辱具体个人" }]), [{ i: 0, platform: "X", author: null, text: "他真不要脸" }])[0].category;
+    const judge = (category: string) => parseReviews(JSON.stringify([{ i: 0, target: "sun", category, basis: "不要脸", statement: "“不要脸”侮辱具体个人" }]), [{ i: 0, platform: "X", author: null, text: "他真不要脸" }])[0].category;
     expect(["abuse", "gender", "rude", "vulgar", "clickbait", "ai"].map(judge)).toEqual(["abuse", "gender", null, null, null, null]);
   });
 });
 
 describe("reading a post", () => {
   const posts = [{ i: 0, platform: "微博", author: null, text: "他真是个\n傻X，我呸" }, { i: 1, platform: "微博", author: null, text: "孙割又上热搜了" }];
-  const say = (list: unknown[]) => parseReviews("```json\n" + JSON.stringify(list) + "\n```", posts);
+  const say = (list: unknown[]) => parseReviews("```json\n" + JSON.stringify(list.map(r => ({ target: "sun", ...(r as object) }))) + "\n```", posts);
   it("keeps a violation quoted from the post", () => {
     expect(say([{ i: 0, category: "abuse", basis: "他真是个傻X", statement: "正文用脏话辱骂他人" }])[0].category).toBe("abuse");
   });
@@ -108,9 +108,13 @@ describe("reading a post", () => {
     expect(say([{ i: 0, category: "bogus", basis: "傻X", statement: "正文用脏话辱骂他人" }])[0].category).toBeNull();
     expect(say([{ i: 0, category: "false", basis: "傻X", statement: "与事实不符请处理" }])[0].category).toBeNull();
   });
+  it("leaves posts alone that attack somebody else or take his side", () => {
+    const found = { i: 0, category: "abuse", sure: true, basis: "傻X", statement: "正文用脏话辱骂他人" };
+    expect([{ target: "sun" }, { target: "other" }, { target: undefined }].map(t => say([{ ...found, ...t }])[0].category)).toEqual(["abuse", null, null]);
+  });
   it("does not blame a repost for somebody else's words", () => {
     const repost = [{ i: 0, platform: "微博", author: null, text: "路人甲\n刚刚 来自 iPhone\n说得对//@乙:他真是个傻X\n@丙: 不要脸的东西\n1\n2" }];
-    const judge = (basis: string) => parseReviews(JSON.stringify([{ i: 0, category: "abuse", sure: true, basis, statement: "正文用脏话辱骂他人" }]), repost)[0].category;
+    const judge = (basis: string) => parseReviews(JSON.stringify([{ i: 0, target: "sun", category: "abuse", sure: true, basis, statement: "正文用脏话辱骂他人" }]), repost)[0].category;
     expect([judge("傻X"), judge("不要脸的东西"), judge("说得对")]).toEqual([null, null, "abuse"]);
   });
   it("marks what the reviewer is not sure of", () => {
@@ -119,7 +123,7 @@ describe("reading a post", () => {
     expect(say([found])[0].doubtful).toBe(true);
   });
   it("takes the other angles, but not those a platform wants a real name for", () => {
-    const judge = (platform: string, category: string) => parseReviews(JSON.stringify([{ i: 0, category, basis: "惊天大瓜", statement: "“惊天大瓜”与正文内容对不上" }]),
+    const judge = (platform: string, category: string) => parseReviews(JSON.stringify([{ i: 0, target: "sun", category, basis: "惊天大瓜", statement: "“惊天大瓜”与正文内容对不上" }]),
       [{ i: 0, platform, author: null, text: "惊天大瓜！今天开了个会" }])[0].category;
     expect(["rude", "vulgar", "divert", "ai"].map(c => judge("微博", c))).toEqual(["rude", "vulgar", "divert", "ai"]);
     expect(["clickbait", "gender"].map(c => judge("微博", c))).toEqual([null, null]);
@@ -167,7 +171,7 @@ describe("the full text", () => {
   it("files a new 疑似 post like the others once the screenshot is there", async () => {
     const t = makeDb();
     t.entry("a", 1, 1);
-    t.run("UPDATE specialEntries SET firstSeenDate = '2026-12-31'");
+    t.run("UPDATE specialEntries SET firstSeenDate = '2027-01-01'");
     await reviewNewPosts(t.client, reviewer(true, [], true), 48, NOW);
     expect(await queueNewViolations(t.client, NOW)).toBe(0);
     t.run("UPDATE specialEntries SET evidenced = 1");
@@ -189,7 +193,7 @@ describe("one press of 再投诉", () => {
   const setup = (n: number, extra = {}) => {
     const t = makeDb();
     for (let i = 1; i <= n; i++) t.entry("a", i, i, extra);
-    t.run("UPDATE specialEntries SET evidenced = 1, firstSeenDate = '2026-12-31'");
+    t.run("UPDATE specialEntries SET evidenced = 1, firstSeenDate = '2027-01-01'");
     return t;
   };
   it("reads, picks the type and queues all violations, 疑似 and earlier complaints included", async () => {
@@ -251,6 +255,30 @@ describe("changed rules", () => {
   });
 });
 
+describe("only posts against him", () => {
+  const setup = async () => {
+    const t = makeDb();
+    t.entry("a", 1, 1);
+    t.run("UPDATE specialEntries SET evidenced = 1, firstSeenDate = '2027-01-01'");
+    await reviewNewPosts(t.client, reviewer(true), 48, TARGET_SINCE - 1);
+    return { ...t, state: () => t.rows("SELECT state, COUNT(*) n FROM specialComplaints GROUP BY state") };
+  };
+  it("an older 待确认 is neither shown nor filed until it is read again", async () => {
+    const t = await setup();
+    expect((await latestComplaints(t.client)).size).toBe(0);
+    expect(await queueNewViolations(t.client, NOW)).toBe(0);
+    expect(await reviewNewPosts(t.client, reviewer(false), 48, NOW)).toMatchObject({ reviewed: 1, suggested: 0 });
+    expect(t.state()).toEqual([{ state: "clear", n: 1 }]);
+    expect(await reviewNewPosts(t.client, reviewer(true), 48, NOW + 1)).toMatchObject({ reviewed: 0 });
+  });
+  it("再投诉 reads it again first, then files it if it still counts", async () => {
+    const t = await setup();
+    expect(await fileComplaints(t.client, "a", "me", reviewer(true), undefined, NOW)).toMatchObject({ queued: 0, left: 1 });
+    expect(await fileComplaints(t.client, "a", "me", reviewer(true), undefined, NOW + 1)).toMatchObject({ queued: 1 });
+    expect(t.state()).toEqual([{ state: "queued", n: 1 }]);
+  });
+});
+
 describe("complaints", () => {
   it("reads each post once, whatever topic or link it came under", async () => {
     const { client, entry, rows } = makeDb();
@@ -286,7 +314,7 @@ describe("complaints", () => {
     const done = { id: t.id, status: "done" as const, note: "", shot: true };
     expect(await saveComplaintResult(client, done, "202612311200-aaaaaaaaaaaaaaaaaaaaaaaa.jpg", NOW)).toEqual({ updated: 1 });
     expect(await saveComplaintResult(client, done, null, NOW)).toEqual({ updated: 0 });
-    expect(rows("SELECT complained, complaintCount c, note FROM specialEntries")).toEqual(Array(2).fill({ complained: 1, c: 1, note: "12-31 23:30 微博投诉（辱骂攻击）已提交" }));
+    expect(rows("SELECT complained, complaintCount c, note FROM specialEntries")).toEqual(Array(2).fill({ complained: 1, c: 1, note: "01-01 12:30 微博投诉（辱骂攻击）已提交" }));
     expect(rows("SELECT complainedTotal t FROM specialTopics ORDER BY slug")).toEqual([{ t: 6 }, { t: null }]);
     expect(Array.from((await latestComplaints(client)).values())[0]).toMatchObject({ state: "done", receipt: "/api/special/shot/202612311200-aaaaaaaaaaaaaaaaaaaaaaaa.jpg" });
     // 再投诉: not within three days, then as a second round.
@@ -364,7 +392,7 @@ describe("complaints", () => {
   it("files new violations by itself once the screenshot is kept, and nothing else", async () => {
     const { client, entry, rows, run } = makeDb();
     [1, 2, 3, 4, 5, 6].forEach(n => entry("a", n, n));
-    run("UPDATE specialEntries SET firstSeenDate = '2026-12-31', evidenced = 1");
+    run("UPDATE specialEntries SET firstSeenDate = '2027-01-01', evidenced = 1");
     run("UPDATE specialEntries SET firstSeenDate = '2026-12-20' WHERE seq = 2"); // an old post waits for the admin
     run("UPDATE specialEntries SET evidenced = 0 WHERE seq = 3");
     await reviewNewPosts(client, async posts => posts.map(p => ({ i: p.i, category: p.i === 5 ? null : "abuse" as const, basis: "傻X", statement: p.i === 5 ? "" : "正文用脏话辱骂当事人" })), 48, NOW);
