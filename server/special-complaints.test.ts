@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { listSpecialTasks, postKey, type SpecialD1 } from "./special-auto";
 import {
-  claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, fileComplaints, latestComplaints, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS, RULES_SINCE,
+  claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, fileComplaints, latestComplaints, markFiled, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS, RULES_SINCE,
   queueNewViolations, queueRequested, reviewNewPosts, saveComplaintResult, savePostText, STALE_CLAIM_MS, type Reviewer,
 } from "./special-complaints";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
@@ -46,6 +46,56 @@ const reviewer = (hit: boolean, seen: string[] = [], doubtful = false): Reviewer
   seen.push(...posts.map(p => p.text));
   return posts.map(p => (hit ? { i: p.i, category: "abuse" as const, basis: "傻X", statement: "正文用脏话辱骂当事人", doubtful } : { i: p.i, category: null, basis: "", statement: "", doubtful: false }));
 };
+
+describe("X: prepared here, filed by a person", () => {
+  const setup = async () => {
+    const t = makeDb();
+    const url = "https://x.com/someone/status/2137468351006093470";
+    for (const [slug, seq] of [["a", 1], ["b", 9]] as const) t.entry(slug, seq, 0, { platform: "X", url, read: false });
+    return { ...t, state: () => t.rows("SELECT state, confirmedBy FROM specialComplaints") };
+  };
+  it("waits for the screenshot, then reads without the page text", async () => {
+    const t = await setup();
+    expect(await reviewNewPosts(t.client, reviewer(true), 48, NOW)).toMatchObject({ reviewed: 0 });
+    t.run("UPDATE specialEntries SET evidenced = 1");
+    expect(await reviewNewPosts(t.client, reviewer(true), 48, NOW)).toMatchObject({ reviewed: 1, suggested: 1 });
+  });
+  it("is never handed to the Mac: not as a new post, not by 再投诉", async () => {
+    const t = await setup();
+    t.run("UPDATE specialEntries SET evidenced = 1, firstSeenDate = '2026-12-31'");
+    await reviewNewPosts(t.client, reviewer(true), 48, NOW);
+    expect(await fileComplaints(t.client, "a", "me", reviewer(true), undefined, NOW)).toMatchObject({ queued: 0, left: 0 });
+    expect(await queueNewViolations(t.client, NOW)).toBe(0);
+    expect(await queueRequested(t.client, NOW)).toBe(0);
+    expect((await complaintQueue(t.client, NOW)).queued).toEqual({});
+    expect((await confirmComplaints(t.client, "a", [item(1)], "me", NOW)).refused).toEqual([{ seq: 1, reason: "暂不支持X" }]);
+    expect(await claimComplaints(t.client, ["X", "微博"], 10, NOW)).toEqual([]);
+    expect(t.state()).toEqual([{ state: "suggested", confirmedBy: null }]);
+  });
+  it("counts once in every topic that holds the post, and is not suggested again", async () => {
+    const t = await setup();
+    t.run("UPDATE specialEntries SET evidenced = 1");
+    expect(await markFiled(t.client, "a", 1, "me", NOW)).toEqual({ filed: 0 }); // nothing suggested yet
+    await reviewNewPosts(t.client, reviewer(true), 48, NOW);
+    expect(await markFiled(t.client, "a", 1, "me", NOW)).toEqual({ filed: 1 });
+    expect(await markFiled(t.client, "b", 9, "me", NOW)).toEqual({ filed: 0 });
+    expect(t.state()).toEqual([{ state: "done", confirmedBy: "me" }]);
+    expect(t.rows("SELECT complained, complaintCount FROM specialEntries")).toEqual([{ complained: 1, complaintCount: 1 }, { complained: 1, complaintCount: 1 }]);
+    expect(t.rows("SELECT complainedTotal FROM specialTopics WHERE slug = 'a'")).toEqual([{ complainedTotal: 6 }]);
+    await fileComplaints(t.client, "a", "me", reviewer(true), undefined, NOW + 1);
+    expect(await reviewNewPosts(t.client, reviewer(true), 48, NOW + REPEAT_AFTER_MS * 2)).toMatchObject({ reviewed: 0 });
+  });
+  it("leaves a 微博 post to the Mac", async () => {
+    const t = makeDb();
+    t.entry("a", 1, 1);
+    await reviewNewPosts(t.client, reviewer(true), 48, NOW);
+    expect(await markFiled(t.client, "a", 1, "me", NOW)).toEqual({ filed: 0 });
+  });
+  it("takes only what X has a rule against", () => {
+    const judge = (category: string) => parseReviews(JSON.stringify([{ i: 0, category, basis: "不要脸", statement: "“不要脸”侮辱具体个人" }]), [{ i: 0, platform: "X", author: null, text: "他真不要脸" }])[0].category;
+    expect(["abuse", "gender", "rude", "vulgar", "clickbait", "ai"].map(judge)).toEqual(["abuse", "gender", null, null, null, null]);
+  });
+});
 
 describe("reading a post", () => {
   const posts = [{ i: 0, platform: "微博", author: null, text: "他真是个\n傻X，我呸" }, { i: 1, platform: "微博", author: null, text: "孙割又上热搜了" }];

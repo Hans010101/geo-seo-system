@@ -4,7 +4,7 @@
 import { getDb, getSysConfig, setSysConfig } from "./db";
 import { invokeOpenRouter } from "./openrouter-accounts";
 import {
-  ACCOUNTS_KEY, confirmComplaints, dismissComplaints, draftComplaints, fileComplaints, latestComplaints, parseReviews, reviewNewPosts, reviewPrompt,
+  ACCOUNTS_KEY, confirmComplaints, dismissComplaints, draftComplaints, fileComplaints, latestComplaints, MANUAL_PLATFORM, markFiled, parseReviews, reviewNewPosts, reviewPrompt,
   type ComplaintAccounts, type ComplaintItem, type ComplaintView, type Reviewer,
 } from "./special-complaints";
 import {
@@ -94,6 +94,7 @@ export const specialAdmin = {
   fileComplaints: async (slug: string, by: string, seqs?: number[]) => fileComplaints(await d1(), slug, by, await modelReviewer(), seqs),
   confirmComplaints: async (slug: string, items: ComplaintItem[], by: string) => confirmComplaints(await d1(), slug, items, by),
   dismissComplaints: async (slug: string, seqs: number[]) => dismissComplaints(await d1(), slug, seqs),
+  markFiled: async (slug: string, seq: number, by: string) => markFiled(await d1(), slug, seq, by),
 };
 
 // ─── Reads ───
@@ -108,7 +109,7 @@ export type SpecialTopic = {
   slug: string; name: string; keywords: string | null; establishedAt: number | null; status: "active" | "archived" | "setting_up";
   sheetUrl: string | null; driveUrl: string | null; screenshotsUrl: string | null;
   words: string; eventKeys: string[]; createdAt: number;
-  counts: { total: number; valid: number; dead: number; evidenced: number; complained: number; toConfirm: number; queued: number };
+  counts: { total: number; valid: number; dead: number; evidenced: number; complained: number; toConfirm: number; byHand: number; queued: number };
   peak7d: { day: string; count: number } | null;
 };
 
@@ -138,8 +139,8 @@ export async function listSpecialTopics() {
   const [topics, entries, sync, complaints, accounts] = await Promise.all([
     client.prepare(`SELECT slug, name, keywords, establishedAt, status, sheetUrl, driveUrl, screenshotsUrl, complainedTotal,
       rule, eventKeys, createdAt FROM specialTopics`).all<TopicRow>(),
-    client.prepare(`SELECT topicSlug, url, publishedAt, linkStatus, evidenced, complained FROM specialEntries`)
-      .all<{ topicSlug: string; url: string | null; publishedAt: number | null; linkStatus: string; evidenced: number; complained: number }>(),
+    client.prepare(`SELECT topicSlug, platform, url, publishedAt, linkStatus, evidenced, complained FROM specialEntries`)
+      .all<{ topicSlug: string; platform: string; url: string | null; publishedAt: number | null; linkStatus: string; evidenced: number; complained: number }>(),
     getSysConfig("special_last_sync_at"),
     latestComplaints(client),
     getSysConfig(ACCOUNTS_KEY),
@@ -149,6 +150,7 @@ export async function listSpecialTopics() {
   const list: SpecialTopic[] = topics.results.map(t => {
     const es = bySlug.get(t.slug) ?? [];
     const dead = es.filter(e => e.linkStatus === "dead").length;
+    const suggested = es.filter(e => e.linkStatus !== "dead" && complaints.get(postKey(e.url) ?? "")?.state === "suggested");
     return {
       slug: t.slug, name: t.name, keywords: t.keywords, establishedAt: t.establishedAt, status: (t.status as SpecialTopic["status"]) || "active",
       sheetUrl: t.sheetUrl, driveUrl: t.driveUrl, screenshotsUrl: t.screenshotsUrl,
@@ -159,7 +161,8 @@ export async function listSpecialTopics() {
         evidenced: es.filter(e => e.evidenced).length,
         // 已投诉为累计口径（含再投诉）；没有累计值时退回已投诉条目数。
         complained: t.complainedTotal ?? es.filter(e => e.complained).length,
-        toConfirm: es.filter(e => e.linkStatus !== "dead" && complaints.get(postKey(e.url) ?? "")?.state === "suggested").length,
+        toConfirm: suggested.filter(e => e.platform !== MANUAL_PLATFORM).length,
+        byHand: suggested.filter(e => e.platform === MANUAL_PLATFORM).length,
         queued: es.filter(e => ["queued", "running"].includes(complaints.get(postKey(e.url) ?? "")?.state ?? "")).length,
       },
       peak7d: peakDay(es.map(e => (e.publishedAt === null ? null : Number(e.publishedAt)))),

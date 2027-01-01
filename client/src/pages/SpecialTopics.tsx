@@ -22,6 +22,8 @@ const COMPLAINT_PLATFORMS = ["微博", "头条"];
 const CATEGORIES: [string, string][] = [["abuse", "辱骂攻击"], ["privacy", "泄露隐私"], ["impersonation", "冒充仿冒"], ["scam", "诈骗引流"], ["rude", "不友善言论"], ["vulgar", "低俗内容"], ["clickbait", "标题党夸大"], ["divert", "蹭热点引流"], ["gender", "挑动性别对立"], ["ai", "未标AI生成"], ["false", "不实信息"]];
 const UNSUPPORTED: Record<string, string[]> = { 微博: ["false", "impersonation", "clickbait", "gender"] };
 const MAX_SELECTED = 20;
+/** What to choose in X's own report menu. */
+const X_MENU: Record<string, string> = { abuse: "Abuse & Harassment（辱骂骚扰）", privacy: "Privacy（隐私）", impersonation: "Impersonation（冒充）", scam: "Spam（垃圾信息）", gender: "Hate（仇恨）" };
 
 const bjTime = (ms: number | null) => {
   if (ms === null) return "—";
@@ -43,7 +45,7 @@ const canFile = (e: Entry) => canComplain(e) && !inQueue(e) && !["limited", "dis
 /** 进展: one word for where this post stands. */
 function progress(e: Entry): { key: string; label: string; tone: string } {
   if (e.linkStatus === "dead") return { key: "dead", label: "已失效", tone: "text-red-600" };
-  if (e.complaint?.state === "suggested") return { key: "suggested", label: "待确认", tone: "text-amber-700" };
+  if (e.complaint?.state === "suggested") return e.platform === "X" ? { key: "byHand", label: "待投诉", tone: "text-amber-700" } : { key: "suggested", label: "待确认", tone: "text-amber-700" };
   if (inQueue(e)) return { key: "queued", label: e.complaint!.state === "running" ? "投诉中" : "排队中", tone: "" };
   if (e.complaint?.state === "failed") return { key: "failed", label: "投诉失败", tone: "text-red-600" };
   if (e.complaint?.state === "limited") return { key: "limited", label: "已限制展示", tone: "text-green-700" };
@@ -298,6 +300,7 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
   const [open, setOpen] = useState<Entry | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [filing, setFiling] = useState<Entry | null>(null);
+  const [onX, setOnX] = useState(false);
   const [working, setWorking] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [showReviews, setShowReviews] = useState(false);
@@ -371,6 +374,7 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
           )}
         </span>
         {c.toConfirm > 0 && <button onClick={() => show("suggested")} className="hover:text-primary">待确认 <b className="text-amber-700">{c.toConfirm}</b></button>}
+        {canEdit && c.byHand > 0 && <Button size="sm" variant="outline" className="h-7 px-2.5 text-primary" onClick={() => setOnX(true)}>X 待投诉 {c.byHand}</Button>}
         {c.queued > 0 && <button onClick={() => show("queued")} className="hover:text-primary">排队中 <b>{c.queued}</b></button>}
         {topic.peak7d && <span className="text-muted-foreground">近7日峰值 <b className="text-foreground">{md(topic.peak7d.day)} · {topic.peak7d.count}条</b></span>}
         <span className="ml-auto flex flex-wrap items-center gap-x-5 gap-y-1 whitespace-nowrap">
@@ -387,7 +391,7 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
         <Filter value={platform} onChange={setPlatform} options={[["core", "核心平台"], ["all", "全部平台"], ...platforms.map(p => [p, p] as [string, string])]} />
         <Filter value={link} onChange={setLink} options={[["all", "链接状态"], ["valid", "有效"], ["dead", "已失效"], ["pending", "链接待核"]]} />
         <Filter value={evidence} onChange={setEvidence} options={[["all", "取证状态"], ["yes", "已截图"], ["no", "未截图"]]} />
-        <Filter value={complaint} onChange={setComplaint} options={[["all", "投诉状态"], ["suggested", "待确认"], ["queued", "排队中"], ["failed", "投诉失败"], ["limited", "已限制展示"], ["yes", "已投诉"], ["no", "未投诉"]]} />
+        <Filter value={complaint} onChange={setComplaint} options={[["all", "投诉状态"], ["suggested", "待确认"], ["byHand", "X 待投诉"], ["queued", "排队中"], ["failed", "投诉失败"], ["limited", "已限制展示"], ["yes", "已投诉"], ["no", "未投诉"]]} />
         <span className="text-sm text-muted-foreground">共 {rows.length} 条</span>
         {filtered && <button onClick={() => show("all")} className="text-sm text-muted-foreground hover:text-primary">清除筛选</button>}
         {canEdit && chosen.length > 0 && (
@@ -511,7 +515,52 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
         </AlertDialogContent>
       </AlertDialog>
       {filing && <ComplaintDialog slug={topic.slug} entry={filing} onClose={() => setFiling(null)} />}
+      {onX && entries && <XDialog slug={topic.slug} entries={entries.filter(e => progress(e).key === "byHand")} onClose={() => setOnX(false)} />}
     </div>
+  );
+}
+
+/** X posts one after another: open the post, report it there, tick it off here. */
+function XDialog({ slug, entries, onClose }: { slug: string; entries: Entry[]; onClose: () => void }) {
+  const utils = trpc.useUtils();
+  const [handled, setHandled] = useState<Set<number>>(new Set());
+  const [opened, setOpened] = useState<number | null>(null);
+  const left = entries.filter(e => !handled.has(e.seq));
+  const e = left[0];
+  const options = {
+    onError: (err: { message: string }) => { toast.error(err.message); },
+    onSuccess: async () => {
+      setHandled(prev => new Set(prev).add(e.seq));
+      if (left.length === 1) { toast.success("X 已处理完"); onClose(); }
+      await utils.special.invalidate();
+    },
+  };
+  const filed = trpc.special.markFiled.useMutation(options);
+  const dismiss = trpc.special.dismissComplaints.useMutation(options);
+  const busy = filed.isPending || dismiss.isPending;
+  if (!e) return null;
+  return (
+    <Dialog open onOpenChange={v => !v && !busy && onClose()}>
+      <DialogContent className="max-w-xl">
+        <DialogHeader><DialogTitle className="text-base">X 待投诉 · 剩 {left.length} 条</DialogTitle></DialogHeader>
+        <div className="min-w-0 space-y-3 text-sm">
+          <p className="line-clamp-4 leading-relaxed break-words">{e.title}</p>
+          <p className="text-muted-foreground">{bjTime(e.publishedAt)}{e.author ? ` · ${e.author}` : ""}</p>
+          <div className="rounded-md border p-3 space-y-1.5">
+            <p className="font-medium">{X_MENU[e.complaint!.category ?? ""]}</p>
+            {e.complaint!.basis && <p className="break-words text-muted-foreground">“{e.complaint!.basis}”</p>}
+            {e.complaint!.statement && <p className="break-words">{e.complaint!.statement}</p>}
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" className="mr-auto" disabled={busy} onClick={() => dismiss.mutate({ slug, seqs: [e.seq] })}>不投诉</Button>
+            <Button asChild variant={opened === e.seq ? "outline" : "default"}><a href={e.url!} target="_blank" rel="noreferrer" onClick={() => setOpened(e.seq)}>打开原帖</a></Button>
+            <Button variant={opened === e.seq ? "default" : "outline"} disabled={opened !== e.seq || busy} onClick={() => filed.mutate({ slug, seq: e.seq })}>
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}已投诉
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
