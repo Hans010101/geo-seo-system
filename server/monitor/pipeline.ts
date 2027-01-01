@@ -17,6 +17,7 @@ import { dispatchHighThreatAlert, sendBriefing, alertThresholdMet, type Briefing
 import { metricsColumns, postSpread, simHashHex, type SpreadInput } from "./signals";
 import { contentRejection, discoveryMatches, firstPartyAnalysis } from "./first-party";
 import { foldCopyIntoArticle } from "./spread";
+import { filePassedOver } from "../special-intake";
 import {
   normalizeUrl,
   sha256,
@@ -283,6 +284,7 @@ export async function runMonitorCycle(opts?: MonitorCycleOptions): Promise<Monit
             deliveryEnabledOverride: opts?.suppressNotifications ? false : undefined,
             pushMinSeverity: opts?.alertPushMinSeverity,
           });
+          await filePassedOver(p, cur, title, contentMd);
           if (fold.folded) stats.foldedCopies++;
           if (fold.escalated) stats.escalatedAlerts++;
           log.info(`Content dedup (${duplicate.match}): ${p.url} counted as a copy of #${duplicate.id}`);
@@ -330,6 +332,7 @@ export async function runMonitorCycle(opts?: MonitorCycleOptions): Promise<Monit
           costUsd: analysis?.costUsd != null ? String(analysis.costUsd) : null,
         }) : null;
         if (id) stats.inserted++;
+        else if (analysis) await filePassedOver(p, cur, title, contentMd, analysis);
         if (analysis) {
           stats.analyzed++;
           stats.analysisCostUsd += analysis.costUsd || 0;

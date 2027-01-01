@@ -119,9 +119,21 @@ const PAGE = 500;
 export const SETTLE_MS = 10 * 60_000;
 export const LOOKBACK_MS = 7 * DAY;
 
-type ActiveTopic = { slug: string; rule: SpecialRule; lastArticleId: number; establishedAt: number | null };
+/** What a ledger line needs of a post, wherever it came from. */
+export type EntrySource = Pick<ArticleRow, "url" | "domain" | "title" | "summary" | "sourcePlatform" | "publishedAt" | "sentiment" | "authorName" | "authorFollowers" | "viewCount">;
+/** Numbered inside the statement: two rounds at once can neither share a number nor file a post twice. */
+export function entryInsert(client: SpecialD1, slug: string, a: EntrySource, now: number): D1Stmt {
+  return client.prepare(`INSERT INTO specialEntries (topicSlug, seq, title, platform, url, publishedAt, author, readCount, sentiment, summary,
+      firstSeenDate, linkStatus, complained, complaintCount, evidenced, updatedAt)
+    SELECT ?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM specialEntries WHERE topicSlug = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'valid', 0, 0, 0, ?11
+    WHERE NOT EXISTS (SELECT 1 FROM specialEntries WHERE topicSlug = ?1 AND url = ?4)`).bind(
+    slug, a.title.slice(0, 1000), platformLabel(a.sourcePlatform, a.url, a.domain), a.url, a.publishedAt === null ? null : Number(a.publishedAt),
+    authorLabel(a.authorName, a.authorFollowers), a.viewCount, a.sentiment, a.summary, day(now), now);
+}
 
-async function activeTopics(client: SpecialD1): Promise<ActiveTopic[]> {
+export type ActiveTopic = { slug: string; rule: SpecialRule; lastArticleId: number; establishedAt: number | null };
+
+export async function activeTopics(client: SpecialD1): Promise<ActiveTopic[]> {
   const rows = await client.prepare(`SELECT slug, rule, lastArticleId, establishedAt FROM specialTopics WHERE status = 'active' AND rule IS NOT NULL`)
     .all<{ slug: string; rule: string | null; lastArticleId: number | null; establishedAt: number | null }>();
   return rows.results.flatMap(r => {
@@ -130,19 +142,20 @@ async function activeTopics(client: SpecialD1): Promise<ActiveTopic[]> {
   });
 }
 
+/** "slug|post" of everything these topics hold already. */
+export async function filedKeys(client: SpecialD1, topics: ActiveTopic[]): Promise<Set<string>> {
+  const rows = await client.prepare(`SELECT topicSlug, url FROM specialEntries WHERE topicSlug IN (${topics.map(() => "?").join(", ")})`)
+    .bind(...topics.map(t => t.slug)).all<{ topicSlug: string; url: string | null }>();
+  return new Set(rows.results.flatMap(e => (postKey(e.url) ? [`${e.topicSlug}|${postKey(e.url)}`] : [])));
+}
+
 /** Adds every new matching article to its topics. Each topic keeps its own position, so a failed round is simply repeated. */
 export async function collectSpecialEntries(client: SpecialD1, now = Date.now()): Promise<Record<string, number>> {
   const topics = await activeTopics(client);
   const added: Record<string, number> = {};
   if (!topics.length) return added;
   const marks = topics.map(() => "?").join(", ");
-  const existing = await client.prepare(`SELECT topicSlug, url FROM specialEntries WHERE topicSlug IN (${marks})`)
-    .bind(...topics.map(t => t.slug)).all<{ topicSlug: string; url: string | null }>();
-  const seen = new Set<string>();
-  for (const e of existing.results) {
-    const key = postKey(e.url);
-    if (key) seen.add(`${e.topicSlug}|${key}`);
-  }
+  const seen = await filedKeys(client, topics);
   let from = Math.min(...topics.map(t => t.lastArticleId));
   const settled = Math.floor((now - SETTLE_MS) / 1000);
   for (;;) {
@@ -159,13 +172,7 @@ export async function collectSpecialEntries(client: SpecialD1, now = Date.now())
         if (seen.has(key)) continue;
         seen.add(key);
         added[t.slug] = (added[t.slug] ?? 0) + 1;
-        // Numbered inside the statement: two rounds at once can neither share a number nor file a post twice.
-        stmts.push(client.prepare(`INSERT INTO specialEntries (topicSlug, seq, title, platform, url, publishedAt, author, readCount, sentiment, summary,
-            firstSeenDate, linkStatus, complained, complaintCount, evidenced, updatedAt)
-          SELECT ?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM specialEntries WHERE topicSlug = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'valid', 0, 0, 0, ?11
-          WHERE NOT EXISTS (SELECT 1 FROM specialEntries WHERE topicSlug = ?1 AND url = ?4)`).bind(
-          t.slug, a.title.slice(0, 1000), platformLabel(a.sourcePlatform, a.url, a.domain), a.url, published,
-          authorLabel(a.authorName, a.authorFollowers), a.viewCount, a.sentiment, a.summary, day(now), now));
+        stmts.push(entryInsert(client, t.slug, a, now));
       }
     }
     // Entries and the new position are written together: a round that dies halfway is redone, never skipped.

@@ -15,6 +15,7 @@ import { listSpecialTasks, parseSpecialResult, saveSpecialResult, SHOT_NAME, sho
 import { ledgerEntries, ledgerTopics, parseDriveLinks, saveDriveLinks } from "../server/special-ledger";
 import { ACCOUNTS_KEY, claimComplaints, complaintQueue, parseAccounts, parseComplaintResult, saveComplaintResult, savePostText } from "../server/special-complaints";
 import { rushWork, startMessages } from "../server/special-rush";
+import { fileTopicPosts, intakePost, listTopicQueries, namesSubject, type IntakePost } from "../server/special-intake";
 import { withD1Retry } from "./d1-retry";
 
 type IngestEnv = Omit<AgentReachEnv, "AI"> & {
@@ -115,6 +116,19 @@ function checkPostBody(p: Record<string, unknown>, minText: number, now: number)
       p.publishedAt > now + 60 * 60_000 || p.publishedAt < now - 48 * 60 * 60_000) throw new Error("Verified publication within 48 hours required");
   if (p.access !== "public" || p.completenessVerified !== false) throw new Error("Public partial provenance required");
   return { title: p.title.trim(), text: p.text.trim(), publishedAt: p.publishedAt };
+}
+
+/** 微博 posts from a topic search. Same checks as /ingest, but older posts count too: a topic looks back 7 days. */
+export function parseTopicPosts(value: unknown, now = Date.now()): IntakePost[] {
+  const posts = (value as { posts?: unknown } | null)?.posts;
+  if (!Array.isArray(posts) || posts.length === 0 || posts.length > 50) throw new Error("Expected 1-50 posts");
+  return posts.flatMap(raw => {
+    // One malformed post must not hold back the others of its search.
+    try {
+      const post = parsePost(raw, Math.min(now, Number((raw as { publishedAt?: unknown } | null)?.publishedAt) || now));
+      return post.sourcePlatform === "weibo" ? [intakePost(post, post.title, post.contentSnippet ?? "", Number(post.publishedAt))] : [];
+    } catch { return []; }
+  });
 }
 
 /** A 百分点 Mediaforce item: any public article URL, labelled with the platform 百分点 reported. */
@@ -276,6 +290,16 @@ export default {
         catch (e) { console.log(JSON.stringify({ event: "special.rush_trigger_failed", error: String((e as Error).message).slice(0, 120) })); }
       }
       return Response.json(work ?? { ok: true });
+    }
+    if (path === "/special/queries" && request.method === "GET") {
+      return Response.json({ queries: await listTopicQueries(env.HYPERDRIVE as unknown as SpecialD1) });
+    }
+    if (path === "/special/posts" && request.method === "POST") {
+      // Found by searching a topic's own words: goes straight into the topics whose words it contains.
+      let posts;
+      try { posts = parseTopicPosts(await readJson(request, 200_000)); }
+      catch (e) { return Response.json({ error: String((e as Error).message).slice(0, 160) }, { status: 400 }); }
+      return Response.json({ added: await fileTopicPosts(env.HYPERDRIVE as unknown as SpecialD1, posts.filter(namesSubject)) });
     }
     if (path === "/special/ledger" && request.method === "GET") {
       // The Mac copies the ledger and its screenshots to Google Drive.
