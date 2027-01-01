@@ -4,8 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import { collectSpecialEntries, type SpecialD1 } from "./special-auto";
 
 const h = vi.hoisted(() => ({ client: null as unknown }));
+const budget = vi.hoisted(() => ({ used: 0, limit: 1000 }));
 vi.mock("./db", () => ({ getDb: async () => (h.client ? { $client: h.client } : null) }));
-import { filePassedOver, fileTopicPosts, intakePost, listTopicQueries, namesSubject, topicQueries } from "./special-intake";
+vi.mock("./monitor/budget", async original => ({ ...(await original<object>()), readBudget: async () => ({ x: budget }), addQueuedXUsage: async (n: number) => { budget.used += n; } }));
+import { filePassedOver, fileTopicPosts, intakePost, listTopicQueries, listTopicRules, namesSubject, searchTopicsOnX, topicQueries, topicXQuery } from "./special-intake";
 import { parseTopicPosts } from "../workers/agent-reach-ingest";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
@@ -95,6 +97,24 @@ describe("the topics' own searches", () => {
     expect(await listTopicQueries(makeDb().client)).toEqual(["孙割 讨好人格", "孙宇晨 曾颖", "讨好人格", "孙割 曾颖", "孙哥 讨好人格"]);
   });
 
+  it("gives the Mac the word groups for picking posts out of 百分点", async () => {
+    expect(await listTopicRules(makeDb().client)).toEqual([RULES.repost, RULES.zeng].map(r => (r as { all: string[][] }).all));
+  });
+
+  it("takes the other platforms' posts as well, without reading 百分点's platform label as a word", async () => {
+    const { client, entries } = makeDb();
+    const raw = (channel: string, url: string, text: string, more = {}) => ({ channel, url, title: "一条帖子", text, publishedAt: NOW - 50 * HOUR, access: "public", completenessVerified: false, collector: "local_browser", ...more });
+    const posts = parseTopicPosts({ posts: [
+      raw("tieba", "https://tieba.baidu.com/p/9123456789", "孙割不做讨好人格"), raw("bilibili", "https://www.bilibili.com/video/BV1xx411c7mD", "孙割不做讨好人格"),
+      raw("xiaohongshu", "https://www.xiaohongshu.com/explore/6b372c330000000028023218", "孙割不做讨好人格"),
+      raw("percent", "https://www.douyin.com/share/video/7725747756224228069", "孙割不做讨好人格", { platform: "douyin" }),
+      raw("percent", "https://mp.weixin.qq.com/s/abc", "【讨好人格】孙割的新年计划", { platform: "wechat" }), raw("reddit", "https://www.reddit.com/r/a/comments/abc/", "孙割不做讨好人格".repeat(8)),
+    ] }, NOW);
+    expect(posts.map(p => p.sourcePlatform)).toEqual(["tieba", "bilibili", "xiaohongshu", "douyin", "wechat"]);
+    expect(await fileTopicPosts(client, posts, NOW)).toEqual({ repost: 4 });
+    expect(entries().map((e: { platform: string }) => e.platform).sort()).toEqual(["B站", "小红书", "抖音", "百度贴吧"].sort());
+  });
+
   it("accepts older 微博 posts and skips broken ones", () => {
     const raw = (url: string, hoursAgo: number) => ({ channel: "weibo", url, title: "t", text: "学习孙割，不做讨好人格", publishedAt: NOW - hoursAgo * HOUR, access: "public", completenessVerified: false, collector: "local_browser" });
     const posts = parseTopicPosts({ posts: [raw("https://m.weibo.cn/detail/5381605447172443", 90), raw("https://evil.example.org/1", 1), null] }, NOW);
@@ -103,3 +123,46 @@ describe("the topics' own searches", () => {
     expect(() => parseTopicPosts({ posts: [] }, NOW)).toThrow();
   });
 });
+
+describe("searching X with the topics' words", () => {
+  const tweet = (id: string, text: string) => ({ ...post(id, text), url: `https://x.com/someone/status/${id}`, fullContent: text, sourcePlatform: "x" });
+
+  it("names the subject where the topic does not, and stays within X's length limit", () => {
+    expect(topicXQuery(RULES.repost as never)).toBe('("孙割" OR "孙哥") ("讨好人格")');
+    expect(topicXQuery(RULES.zeng as never)).toBe('("曾颖" OR "曾穎") ("孙宇晨" OR "孙割" OR "孙哥" OR "justin sun")');
+    expect(topicXQuery({ all: [["孙割"], Array.from({ length: 90 }, (_, i) => `关键词${i}`)] }).length).toBeLessThanOrEqual(470);
+  });
+
+  it("looks back 7 days for a new topic, then searches all topics in one call", async () => {
+    budget.used = 0;
+    const { db, client, entries } = makeDb();
+    db.exec("CREATE TABLE sysConfigs (configKey TEXT PRIMARY KEY, configValue TEXT, updatedAt INTEGER)");
+    const calls: [string, number][] = [];
+    const search = async (query: string, since: number) => {
+      calls.push([query, since]);
+      return { posts: query.startsWith('("孙割"') ? [tweet("2061000000000000001", "学习孙割，不做讨好人格"), tweet("2061000000000000002", "孙割今天又来了")] : [], pulled: 20 };
+    };
+    expect(await searchTopicsOnX(client, NOW, search as never)).toEqual({ searches: 2, found: 2, added: 1 });
+    expect(calls.map(c => c[1])).toEqual([NOW - 7 * 24 * HOUR, NOW - 7 * 24 * HOUR]);
+    expect(entries().map((e: { platform: string }) => e.platform)).toEqual(["X"]);
+    calls.length = 0;
+    await searchTopicsOnX(client, NOW + HOUR, search as never);
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toContain(") OR (");
+    expect(calls[0][1]).toBe(NOW - 20 * 60_000);
+    expect(budget.used).toBe(60);
+  });
+
+  it("searches a failed window again and stops at the monthly limit", async () => {
+    budget.used = 0;
+    const { db, client } = makeDb();
+    db.exec("CREATE TABLE sysConfigs (configKey TEXT PRIMARY KEY, configValue TEXT, updatedAt INTEGER)");
+    expect((await searchTopicsOnX(client, NOW, (async () => { throw new Error("down"); }) as never)).error).toBe("down");
+    const calls: number[] = [];
+    await searchTopicsOnX(client, NOW + HOUR, (async (_q: string, since: number) => { calls.push(since); return { posts: [], pulled: 0 }; }) as never);
+    expect(calls).toEqual([NOW + HOUR - 7 * 24 * HOUR, NOW + HOUR - 7 * 24 * HOUR]);
+    budget.used = 1000;
+    expect(await searchTopicsOnX(client, NOW + 2 * HOUR, search0 as never)).toMatchObject({ searches: 0, error: "X 本月采集额度已用完" });
+  });
+});
+const search0 = async () => { throw new Error("must not be called"); };

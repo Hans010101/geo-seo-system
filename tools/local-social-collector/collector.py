@@ -60,7 +60,10 @@ XHS_BODIES_PER_RUN = 5  # note pages opened per round; searches only return titl
 XHS_BODY_TERMS = ("孙宇晨", "波场", "孙割", "Justin Sun", "TRON")  # "孙哥" alone is mostly someone else
 XHS_BODY_PAUSE_MS = 24 * 3600_000  # after a security check, titles only for a day
 WINDOW_MS = 48 * 3600_000
-TOPIC_SEARCHES = 15  # searches with the 专项处置 topics' own words per round, longest-waiting first; about 2 minutes
+# Searches with the 专项处置 topics' own words per round and site, longest-waiting first; about 4 minutes together.
+TOPIC_SEARCHES = {"weibo": 15, "tieba": 6, "bilibili": 6, "xiaohongshu": 3}
+TOPIC_NAMES = {"weibo": "微博", "tieba": "贴吧", "bilibili": "B站", "xiaohongshu": "小红书"}
+XHS_TOPIC_BODIES = 3  # note pages opened per round because the words may stand in the body
 TOPIC_WINDOW_MS = 7 * 24 * 3600_000  # a topic looks back this far
 WEIBO_MAX_PAGES = 4  # newest-first pages per keyword; enough to cover the 21:00→03:00→09:00 gaps
 BILI_MAX_PAGES = 2
@@ -671,10 +674,10 @@ def percent_query(page, base, start_ms, end_ms, sensitive, offset=0, limit=500):
     return payload.get("data") or {}
 
 
-def percent_list(page, base, start_ms, end_ms):
+def percent_list(page, base, start_ms, end_ms, sensitive=True):
     items = []
     for number in range(PERCENT_MAX_PAGES):
-        data = percent_query(page, base, start_ms, end_ms, True, offset=number * 500)
+        data = percent_query(page, base, start_ms, end_ms, sensitive, offset=number * 500)
         batch = data.get("monitorLists") or []
         items.extend(batch)
         if len(batch) < 500:
@@ -702,7 +705,7 @@ def bj_day_start(ms):
     return int(day.timestamp() * 1000)
 
 
-def collect_percent(page, cfg, db, state, started, dry_run):
+def collect_percent(page, cfg, db, state, started, dry_run, rules=()):
     stats = {"found": 0, "fresh": 0, "sent": 0, "outcomes": {}, "errors": [], "capped": False}
     base = percent_session(page)
     # Overlap the previous run by an hour; the ingest worker only takes the last 48h.
@@ -713,6 +716,13 @@ def collect_percent(page, cfg, db, state, started, dry_run):
         stats["samples"] = [f"{p['label']} {p['title'][:30]}" for p in posts[:3]]
     else:
         deliver(cfg, db, "percent", posts, stats)
+    if rules:
+        try:
+            stats.update(topics_from_percent(cfg, page, base, state, started, rules, dry_run))
+        except NeedsUser:
+            raise
+        except Exception as error:  # the general feed above is done; the next round covers this window too
+            stats["topicError"] = str(error)[:160]
     today = bj_day_start(started)
     days = [(today, started)]
     if state.get("percentStatsFinal") != dt.datetime.fromtimestamp((today - 1) / 1000, BJ).strftime("%Y-%m-%d"):
@@ -1048,22 +1058,45 @@ def deliver(cfg, db, platform, posts, stats):
 
 
 # ---------------------------------------------------------------- 专项处置关键词
-def next_queries(queries, searched, limit=TOPIC_SEARCHES):
+def next_queries(queries, searched, limit):
     """Never searched first (a topic just opened), then the longest waiting."""
     return sorted(queries, key=lambda q: searched.get(q, 0))[:limit]
 
 
-def collect_topics(cfg, db, state, started, search, dry_run=False):
-    """Searches 微博 with the topics' own words. The server files every post that contains them, also those the general
-    feed leaves out; recent ones go to the general feed as well."""
+def file_posts(cfg, platform, posts):
+    """Straight into the topics. Returns (how many entries were added, what went wrong)."""
+    added = 0
+    for start in range(0, len(posts), 50):
+        status, body = post_json(cfg, "/special/posts", {"posts": [
+            {"channel": platform, "url": p["url"], "title": p["title"][:300], "text": p["text"][:500], "publishedAt": p["publishedAt"],
+             "access": "public", "completenessVerified": False, "collector": "local_browser",
+             **({"platform": p["platform"]} if p.get("platform") else {}),
+             **({"metrics": p["metrics"]} if p.get("metrics") else {})} for p in posts[start:start + 50]]})
+        if status != 200:
+            return added, f"HTTP {status} {str(body.get('error', ''))[:120]}"
+        added += sum(body["added"].values())
+    return added, None
+
+
+def rule_key(rule):
+    return hashlib.sha256(json.dumps(rule, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def topic_words(rules, text):
+    """Whether the text has a word of every group of some topic."""
+    lowered = text.lower()
+    return any(all(any(word in lowered for word in group) for group in rule) for rule in rules)
+
+
+def collect_topics(cfg, db, state, started, platform, queries, search, dry_run=False, body_of=None):
+    """Searches one site with the topics' own words. The server files every post that contains them, also those the general
+    feed leaves out; recent ones go to the general feed as well. `body_of` reads a 小红书 note, whose search result is a title only."""
     stats = {"found": 0, "fresh": 0, "sent": 0, "outcomes": {}, "errors": [], "capped": False, "searches": 0, "filed": 0}
-    status, body = request_json(cfg, "/special/queries")
-    if status != 200:
-        stats["errors"].append(f"queries HTTP {status}")
-        return stats
-    queries = body["queries"]
-    searched = {q: at for q, at in (state.get("topicSearchedAt") or {}).items() if q in queries}
-    for query in next_queries(queries, searched):
+    everywhere = state.setdefault("topicSearched", {})
+    searched = {q: at for q, at in (everywhere.get(platform) or {}).items() if q in queries}
+    floors = (state.get("topicFloor") or {}).get(platform) or {}  # older posts of these searches are left out on purpose
+    opened = state.setdefault("xhsTopicOpened", {}) if body_of else {}
+    for query in next_queries(queries, searched, TOPIC_SEARCHES[platform]):
         try:
             posts = search(query, max(started - TOPIC_WINDOW_MS, searched.get(query, 0) - 3600_000))
         except NeedsUser as reason:
@@ -1074,6 +1107,22 @@ def collect_topics(cfg, db, state, started, search, dry_run=False):
             continue
         stats["searches"] += 1
         stats["found"] += len(posts)
+        posts = [p for p in posts if (p["publishedAt"] or started) >= floors.get(query, 0)]
+        blocked = None
+        for post in posts if body_of else ():
+            if (len(opened) - stats.setdefault("openedBefore", len(opened)) >= XHS_TOPIC_BODIES or post["noteId"] in opened or not post["token"]
+                    or not post["publishedAt"] or post["publishedAt"] < started - TOPIC_WINDOW_MS or mentions(query, post["title"])
+                    or not any(mentions(part, post["title"]) for part in query.split())):
+                continue
+            time.sleep(random.uniform(4, 8))
+            opened[post["noteId"]] = started
+            try:
+                post["text"] += "\n" + (body_of(post["noteId"], post["token"]) or "")
+            except NeedsUser as reason:
+                blocked = str(reason)
+                break
+            except Exception as error:
+                stats["errors"].append(f"{query}: {str(error)[:160]}")
         hits = [p for p in posts if p["publishedAt"] and started - TOPIC_WINDOW_MS <= p["publishedAt"] <= started + 3600_000
                 and len(p["text"].strip()) >= 8 and mentions(query, p["title"] + " " + p["text"])]
         stats["fresh"] += len(hits)
@@ -1082,21 +1131,52 @@ def collect_topics(cfg, db, state, started, search, dry_run=False):
                 f"{dt.datetime.fromtimestamp(p['publishedAt'] / 1000, BJ):%m-%d %H:%M} {p['title'][:30]}" for p in hits[:3])
             continue
         if hits:
-            status, body = post_json(cfg, "/special/posts", {"posts": [
-                {"channel": "weibo", "url": p["url"], "title": p["title"][:500], "text": p["text"][:1000], "publishedAt": p["publishedAt"],
-                 "access": "public", "completenessVerified": False, "collector": "local_browser",
-                 **({"metrics": p["metrics"]} if p.get("metrics") else {})} for p in hits[:50]]})
-            if status != 200:
-                stats["errors"].append(f"{query}: HTTP {status} {str(body.get('error', ''))[:120]}")
+            added, problem = file_posts(cfg, platform, hits)
+            stats["filed"] += added
+            if problem:
+                stats["errors"].append(f"{query}: {problem}")
                 continue  # not marked as searched: the next round tries it again
-            stats["filed"] += sum(body["added"].values())
             if not stats["capped"] and not stats.get("offline"):
-                deliver(cfg, db, "weibo", [p for p in hits if p["publishedAt"] >= started - WINDOW_MS + 3600_000
+                deliver(cfg, db, platform, [p for p in hits if p["publishedAt"] >= started - WINDOW_MS + 3600_000
                                            and any(mentions(k, p["title"] + " " + p["text"]) for k in KEYWORDS)], stats)
+        if blocked:
+            stats["errors"].append(blocked)
+            state["xhsBodyPausedUntil"] = started + XHS_BODY_PAUSE_MS
+            break
         searched[query] = started
         time.sleep(random.uniform(2, 4))
-    state["topicSearchedAt"] = searched
+    stats.pop("openedBefore", None)
+    if body_of:
+        state["xhsTopicOpened"] = {n: at for n, at in opened.items() if at > started - TOPIC_WINDOW_MS}
+    if not dry_run:
+        everywhere[platform] = searched
     return stats
+
+
+def topics_from_percent(cfg, page, base, state, started, rules, dry_run):
+    """抖音, 快手, 知乎, 头条, 微信 and the others: 百分点 holds their posts already, so pick out those with a topic's words,
+    sensitive or not. A new or changed topic looks back 7 days, the others go on from where they were."""
+    last = state.get("percentTopics") or {}
+    starts = [(rule, max(started - TOPIC_WINDOW_MS, last.get(rule_key(rule), 0) - 3600_000)) for rule in rules]
+    since = min((at for _, at in starts), default=started)
+    hits, seen = [], 0
+    for end in range(started, since, -86400_000):  # a day at a time: one query returns at most 2,000 posts
+        posts = percent_posts(percent_list(page, base, max(since, end - 86400_000), end, False))
+        seen += len(posts)
+        for post in posts:
+            post["text"] = re.sub(r"^(?:【[^】]{1,12}】)?(?:@(?:腾讯|微信)[^：]{0,10}：)?", "", post["text"])  # the platform's own name is not the author's word
+            due = [rule for rule, at in starts if (post["publishedAt"] or started) >= at]
+            if len(post["text"].strip()) >= 8 and topic_words(due, f"{post['title']} {post['text'][:300]}"):
+                hits.append(post)
+    if dry_run:
+        platforms = {}
+        for post in hits:
+            platforms[post["label"]] = platforms.get(post["label"], 0) + 1
+        return {"topicSeen": seen, "topicHits": len(hits), "topicPlatforms": platforms}
+    added, problem = file_posts(cfg, "percent", hits)
+    if not problem:
+        state["percentTopics"] = {rule_key(rule): started for rule in rules}
+    return {"topicSeen": seen, "topicHits": len(hits), "filed": added, **({"topicError": problem} if problem else {})}
 
 
 # ---------------------------------------------------------------- commands
@@ -1145,12 +1225,30 @@ def run(args):
                 stats = {"found": 0, "errors": [f"{type(error).__name__}: {str(error)[:160]}"]}
             report["market"] = {"discovered": stats["found"], **({"error": stats["errors"][0]} if stats["errors"] else {})}
             log("platform", platform="market", **stats)
-        if not selected or "topics" in selected:
-            try:
-                log("platform", platform="topics", **collect_topics(
-                    cfg or config(), db, state, started, lambda query, since_ms: search_weibo(page, context, query, since_ms), args.dry_run))
-            except Exception as error:
-                log("platform", platform="topics", errors=[f"{type(error).__name__}: {str(error)[:160]}"])
+        rules = []
+        if not selected or selected & {"topics", "percent"}:
+            status, body = request_json(cfg or config(), "/special/queries")
+            if status != 200:
+                log("platform", platform="topics", errors=[f"queries HTTP {status}"])
+                body = {}
+            rules = body.get("rules") or []
+            topic_searches = {
+                "weibo": lambda query, since_ms: search_weibo(page, context, query, since_ms),
+                "tieba": lambda query, since_ms: search_tieba(page, query),
+                "bilibili": lambda query, since_ms: search_bilibili(page, query, since_ms),
+                "xiaohongshu": lambda query, since_ms: search_xhs(page, query),
+            }
+            for platform, search in topic_searches.items() if body.get("queries") and (not selected or "topics" in selected) else ():
+                # 小红书 keeps its slower rhythm, also when a topic was just opened.
+                if platform == "xiaohongshu" and (platform in resting or (selected and platform not in selected)
+                                                  or started < int(state.get("xhsBodyPausedUntil") or 0)):
+                    continue
+                try:
+                    log("platform", platform="topics", site=TOPIC_NAMES[platform], **collect_topics(
+                        cfg, db, state, started, platform, body["queries"], search, args.dry_run,
+                        (lambda note_id, token: xhs_note_body(page, note_id, token)) if platform == "xiaohongshu" else None))
+                except Exception as error:
+                    log("platform", platform="topics", site=TOPIC_NAMES[platform], errors=[f"{type(error).__name__}: {str(error)[:160]}"])
         searches = (
             ("weibo", KEYWORDS, lambda kw: search_weibo(page, context, kw, since["weibo"])),
             ("tieba", TIEBA_KEYWORDS, lambda kw: search_tieba(page, kw)),
@@ -1198,7 +1296,7 @@ def run(args):
                 state[f"{platform}SuccessAt"] = started
             log("platform", platform=platform, **stats)
         for name, collect in (
-            ("percent", lambda: collect_percent(page, cfg, db, state, started, args.dry_run)),
+            ("percent", lambda: collect_percent(page, cfg, db, state, started, args.dry_run, rules)),
             ("genoptima", lambda: collect_genoptima(page, cfg, state, args.dry_run)),
         ):
             if name in resting or (selected and name not in selected):

@@ -1,8 +1,10 @@
 // 专项处置的直接收录：总库会丢掉“与孙宇晨无关”的帖子，并把相近的转发合并成一条；专项里只要含有关键词，每条都要留。
-// 另外给本机采集器提供各专项自己的微博搜索词。
+// 另外给本机采集器提供各专项自己的搜索词（微博、贴吧、B站、小红书）和筛选词（百分点），并用专项关键词直接搜 X。
 import { getDb } from "./db";
 import { domainOf, log } from "./monitor/util";
 import { metricsColumns } from "./monitor/signals";
+import { addQueuedXUsage, readBudget } from "./monitor/budget";
+import { searchX } from "./monitor/sources/x-source";
 import type { DiscoveredPost } from "./monitor/sources/types";
 import { activeTopics, entryInsert, filedKeys, LOOKBACK_MS, matchesRule, postKey, type EntrySource, type SpecialD1, type SpecialRule } from "./special-auto";
 
@@ -61,7 +63,7 @@ export async function filePassedOver(
   }
 }
 
-// ─── 微博搜索词 ───
+// ─── 搜索词 ───
 
 const MAX_QUERIES = 12;
 const simplified = (word: string) => word.replace(/孫/g, "孙").replace(/穎/g, "颖");
@@ -85,4 +87,67 @@ export function topicQueries(rule: SpecialRule): string[] {
 export async function listTopicQueries(client: SpecialD1): Promise<string[]> {
   const lists = (await activeTopics(client)).filter(t => !t.rule.residual).map(t => topicQueries(t.rule));
   return Array.from(new Set(Array.from({ length: MAX_QUERIES }, (_, i) => lists.flatMap(l => (l[i] ? [l[i]] : []))).flat()));
+}
+
+/** Every open topic's word groups. 百分点 already holds the posts, so the Mac only has to pick out the matching ones. */
+export async function listTopicRules(client: SpecialD1): Promise<string[][][]> {
+  return (await activeTopics(client)).filter(t => !t.rule.residual).map(t => t.rule.all);
+}
+
+// ─── X ───
+
+const X_STATE_KEY = "special_x_searched";
+/** X refuses longer queries at 512 characters; since_time takes about 25. */
+const X_QUERY_MAX = 470;
+const X_OVERLAP_MS = 20 * 60_000;
+const X_PAGES = 5;
+const X_NAMES = ["孙宇晨", "孙割", "孙哥", "justin sun"];
+
+/** One topic as an X query: a word of every group, and the subject's name where no group has it. */
+export function topicXQuery(rule: SpecialRule): string {
+  const groups = (rule.all.some(g => g.every(w => NAMED.test(w))) ? rule.all : [...rule.all, X_NAMES]).map(g => g.map(w => `"${w.replace(/"/g, "")}"`));
+  const query = () => groups.map(g => `(${g.join(" OR ")})`).join(" ");
+  while (query().length > X_QUERY_MAX && groups.some(g => g.length > 1)) groups.reduce((a, b) => (b.length > a.length ? b : a)).pop();
+  return query();
+}
+
+/**
+ * Searches X with the topics' own words and files what it finds. Each call costs the same whatever it returns, so topics
+ * share one; a topic not searched before looks back 7 days on its own. Never throws: the round goes on without it.
+ */
+export async function searchTopicsOnX(client: SpecialD1, now = Date.now(), search = searchX): Promise<{ searches: number; found: number; added: number; error?: string }> {
+  const stats: { searches: number; found: number; added: number; error?: string } = { searches: 0, found: 0, added: 0 };
+  try {
+    const topics = (await activeTopics(client)).filter(t => !t.rule.residual).map(t => topicXQuery(t.rule)).filter(q => q.length <= X_QUERY_MAX);
+    if (!topics.length) return stats;
+    const row = await client.prepare("SELECT configValue FROM sysConfigs WHERE configKey = ?").bind(X_STATE_KEY).first<{ configValue: string }>();
+    let stored: Record<string, number> = {};
+    try { stored = JSON.parse(row?.configValue || "{}") as Record<string, number>; } catch { /* start afresh */ }
+    const searched = Object.fromEntries(Object.entries(stored).filter(([q]) => topics.includes(q)));
+    const batches: string[][] = topics.filter(q => !searched[q]).map(q => [q]);
+    let shared: string[] = [];
+    for (const q of topics.filter(t => searched[t])) {
+      if (shared.length && `(${[...shared, q].join(") OR (")})`.length > X_QUERY_MAX) { batches.push(shared); shared = []; }
+      shared.push(q);
+    }
+    if (shared.length) batches.push(shared);
+    for (const batch of batches) {
+      const { x } = await readBudget();
+      if (x.used >= x.limit) { stats.error = "X 本月采集额度已用完"; break; }
+      const since = Math.max(now - LOOKBACK_MS, Math.min(...batch.map(q => (searched[q] ?? 0) - X_OVERLAP_MS)));
+      try {
+        const { posts, pulled } = await search(batch.length > 1 ? `(${batch.join(") OR (")})` : batch[0], since, X_PAGES);
+        stats.searches++;
+        stats.found += posts.length;
+        await addQueuedXUsage(pulled);
+        const added = await fileTopicPosts(client, posts.map(p => intakePost(p, p.title, p.fullContent ?? "", Number(p.publishedAt))).filter(namesSubject), now);
+        stats.added += Object.values(added).reduce((a, b) => a + b, 0);
+        for (const q of batch) searched[q] = now;
+      } catch (e) { stats.error = String((e as Error)?.message || e).slice(0, 160); } // not marked: the next round covers this window too
+    }
+    await client.prepare(`INSERT INTO sysConfigs (configKey, configValue, updatedAt) VALUES (?, ?, ?)
+      ON CONFLICT(configKey) DO UPDATE SET configValue = excluded.configValue, updatedAt = excluded.updatedAt`)
+      .bind(X_STATE_KEY, JSON.stringify(searched), Math.floor(now / 1000)).run();
+  } catch (e) { stats.error = String((e as Error)?.message || e).slice(0, 160); }
+  return stats;
 }

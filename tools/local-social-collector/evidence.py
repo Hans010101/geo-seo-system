@@ -271,7 +271,7 @@ def rush_collection(minute):
     if minute >= 57 or minute < 5:
         return None  # it is about to start and searches the new topic's words first
     if minute < 15:
-        return ["--platforms", "topics", "--wait"]  # it may have passed that step already
+        return ["--platforms", "topics,percent", "--wait"]  # it may have passed that step already
     return ["--platforms", RUSH_PLATFORMS]
 
 

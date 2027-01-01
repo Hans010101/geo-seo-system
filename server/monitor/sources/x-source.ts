@@ -111,6 +111,41 @@ const toTw = (t: any, own: boolean): Tw => ({
   }),
 });
 
+const toPost = (tw: Tw): DiscoveredPost => ({
+  url: tw.url,
+  // monitor_articles has no author column → surface the handle in the title (his own tweets get 本人).
+  title: (tw.author ? `${tw.author}${tw.own ? "(本人)" : ""}: ` : "") + tw.text.replace(/\s+/g, " ").slice(0, 80),
+  fullContent: tw.text,
+  author: tw.author,
+  publishedAt: tw.publishedAt,
+  metrics: tw.metrics,
+  ...(tw.own && !/^RT @/.test(tw.text) ? { firstParty: true } : {}),
+  sourceName: "x",
+  sourcePlatform: "x",
+  fetchEngineHint: "x_api",
+  fetchCostUsdHint: 0, // per-tweet cost is tracked in the monthly X budget counter, not per-article
+});
+
+/** The newest posts for one query of a 专项处置 topic, paging back to `sinceMs`. Nothing is left out: a topic keeps every post with its words. */
+export async function searchX(query: string, sinceMs: number, pages: number): Promise<{ posts: DiscoveredPost[]; pulled: number }> {
+  const { apiKey, base } = await getCfg();
+  if (!apiKey) throw new Error("GetXAPI 未配置 API Key");
+  const posts = new Map<string, DiscoveredPost>();
+  let cursor = "";
+  let pulled = 0;
+  for (let page = 0; page < pages; page++) {
+    const j = await apiGet(base, SEARCH_PATH, { q: `${query} since_time:${Math.floor(sinceMs / 1000)}`, product: "Latest", ...(cursor ? { cursor } : {}) }, apiKey);
+    pulled += j.tweets.length;
+    for (const t of j.tweets) {
+      const w = toTw(t, String(t.author?.userName ?? "").toLowerCase() === OWN_HANDLE);
+      if (w.url && w.text && w.publishedAt && w.publishedAt >= sinceMs) posts.set(w.url, toPost(w));
+    }
+    cursor = typeof j.next_cursor === "string" ? j.next_cursor : "";
+    if (!cursor || j.has_more === false || j.tweets.length === 0) break;
+  }
+  return { posts: Array.from(posts.values()), pulled };
+}
+
 async function ensureTweets(opts?: SearchOpts): Promise<Tw[]> {
   if (cache && Date.now() - cache.at < CACHE_TTL_MS) {
     if (cache.failed) throw new Error(cache.errors.join("; "));
@@ -205,21 +240,7 @@ export const xSource: SocialSource = {
     const matched = tweets.filter((tw) =>
       tw.own ? isPersonKw : keywordMatchesText(keyword, tw.text)
     );
-    return matched.map((tw): DiscoveredPost => ({
-      url: tw.url,
-      rank: tweets.indexOf(tw),
-      // monitor_articles has no author column → surface the handle in the title (his own tweets get 本人).
-      title: (tw.author ? `${tw.author}${tw.own ? "(本人)" : ""}: ` : "") + tw.text.replace(/\s+/g, " ").slice(0, 80),
-      fullContent: tw.text,
-      author: tw.author,
-      publishedAt: tw.publishedAt,
-      metrics: tw.metrics,
-      ...(tw.own && !/^RT @/.test(tw.text) ? { firstParty: true } : {}),
-      sourceName: "x",
-      sourcePlatform: "x",
-      fetchEngineHint: "x_api",
-      fetchCostUsdHint: 0, // per-tweet cost is tracked in the monthly X budget counter, not per-article
-    }));
+    return matched.map((tw): DiscoveredPost => ({ ...toPost(tw), rank: tweets.indexOf(tw) }));
   },
 };
 
