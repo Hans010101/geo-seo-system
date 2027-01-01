@@ -32,7 +32,7 @@ MAX_BYTES = 3_800_000
 STOP_AFTER_WALLS = 4  # per platform and round: a site that keeps refusing is left alone
 
 GONE = re.compile(
-    r"内容不存在|该内容已被发布者删除|此内容因违规|此内容被投诉|微博不存在|已被作者删除|该微博已被删除|抱歉，此微博已|文章已删除|内容已被删除|"
+    r"内容不存在|暂无查看权限|该内容已被发布者删除|此内容因违规|此内容被投诉|微博不存在|已被作者删除|该微博已被删除|抱歉，此微博已|文章已删除|内容已被删除|"
     r"作品不存在|视频不存在|作品已删除|你要观看的视频不存在|视频去哪了|稿件不可见|啊叻？视频不见了|该帖子已被删除|贴子已被删除|该内容已删除|"
     r"访问的内容不存在|该视频已经删除|你访问的页面不见了|页面不存在|内容已下线|文章不存在|该文章已被删除|此帖子已被|这个帖子来自已被冻结|帖子不存在")
 # Said by the player itself; the page around it is long, so these count on a page of any length.

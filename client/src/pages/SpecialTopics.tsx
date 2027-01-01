@@ -47,7 +47,7 @@ function progress(e: Entry): { key: string; label: string; tone: string } {
   if (inQueue(e)) return { key: "queued", label: e.complaint!.state === "running" ? "投诉中" : "排队中", tone: "" };
   if (e.complaint?.state === "failed") return { key: "failed", label: "投诉失败", tone: "text-red-600" };
   if (e.complaint?.state === "limited") return { key: "limited", label: "已限制展示", tone: "text-green-700" };
-  if (e.complained) return { key: "yes", label: e.complaintCount > 1 ? `已投诉 ${e.complaintCount} 次` : "已投诉", tone: "" };
+  if (e.complained) return { key: "yes", label: "已投诉", tone: "" };
   return { key: "no", label: "", tone: "" };
 }
 
@@ -338,7 +338,7 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
         stuck = r.queued || r.left < last ? 0 : stuck + 1;
         last = r.left;
         if ((r.left || r.queued) && stuck < 2) continue;
-        const rest = [r.waiting + r.left ? `${r.waiting + r.left} 条读完全文再定` : "", r.clean ? `${r.clean} 条没有违规，不投` : ""].filter(Boolean).join("，");
+        const rest = [r.waiting + r.left ? `${r.waiting + r.left} 条读完全文再定` : "", r.clean ? `${r.clean} 条没有可投的原话` : ""].filter(Boolean).join("，");
         toast[queued ? "success" : "info"](queued ? `${queued} 条开始投诉` : "这次没有新投诉的", { description: rest || undefined, duration: 8000 });
         break;
       }
@@ -467,7 +467,7 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
           {open && (
             <div className="space-y-2 text-sm">
               {open.summary && <p>{open.summary}</p>}
-              <p className="text-muted-foreground">{open.platform} · {bjTime(open.publishedAt)}{open.author ? ` · ${open.author}` : ""}{open.complaintCount > 1 ? ` · 投诉 ${open.complaintCount} 次` : ""}</p>
+              <p className="text-muted-foreground">{open.platform} · {bjTime(open.publishedAt)}{open.author ? ` · ${open.author}` : ""}</p>
               {open.complaint?.category && (
                 <div className="rounded-md border p-3 space-y-1.5">
                   <p><span className="font-medium">{CATEGORIES.find(([k]) => k === open.complaint!.category)?.[1]}</span>{open.complaint.error ? <span className="text-red-600"> · {open.complaint.error}</span> : null}</p>
