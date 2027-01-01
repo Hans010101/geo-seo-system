@@ -1078,6 +1078,10 @@ def file_posts(cfg, platform, posts):
     return added, None
 
 
+def rule_key(rule):
+    return hashlib.sha256(json.dumps(rule, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
 def topic_words(rules, text):
     """Whether the text has a word of every group of some topic."""
     lowered = text.lower()
@@ -1090,6 +1094,7 @@ def collect_topics(cfg, db, state, started, platform, queries, search, dry_run=F
     stats = {"found": 0, "fresh": 0, "sent": 0, "outcomes": {}, "errors": [], "capped": False, "searches": 0, "filed": 0}
     everywhere = state.setdefault("topicSearched", {})
     searched = {q: at for q, at in (everywhere.get(platform) or {}).items() if q in queries}
+    floors = (state.get("topicFloor") or {}).get(platform) or {}  # older posts of these searches are left out on purpose
     opened = state.setdefault("xhsTopicOpened", {}) if body_of else {}
     for query in next_queries(queries, searched, TOPIC_SEARCHES[platform]):
         try:
@@ -1102,6 +1107,7 @@ def collect_topics(cfg, db, state, started, platform, queries, search, dry_run=F
             continue
         stats["searches"] += 1
         stats["found"] += len(posts)
+        posts = [p for p in posts if (p["publishedAt"] or started) >= floors.get(query, 0)]
         blocked = None
         for post in posts if body_of else ():
             if (len(opened) - stats.setdefault("openedBefore", len(opened)) >= XHS_TOPIC_BODIES or post["noteId"] in opened or not post["token"]
@@ -1149,17 +1155,18 @@ def collect_topics(cfg, db, state, started, platform, queries, search, dry_run=F
 
 def topics_from_percent(cfg, page, base, state, started, rules, dry_run):
     """抖音, 快手, 知乎, 头条, 微信 and the others: 百分点 holds their posts already, so pick out those with a topic's words,
-    sensitive or not. A new or changed topic looks back 7 days."""
-    key = hashlib.sha256(json.dumps(rules, ensure_ascii=False).encode()).hexdigest()[:16]
+    sensitive or not. A new or changed topic looks back 7 days, the others go on from where they were."""
     last = state.get("percentTopics") or {}
-    since = max(started - TOPIC_WINDOW_MS, int(last.get("at") or 0) - 3600_000) if last.get("rules") == key else started - TOPIC_WINDOW_MS
+    starts = [(rule, max(started - TOPIC_WINDOW_MS, last.get(rule_key(rule), 0) - 3600_000)) for rule in rules]
+    since = min((at for _, at in starts), default=started)
     hits, seen = [], 0
     for end in range(started, since, -86400_000):  # a day at a time: one query returns at most 2,000 posts
         posts = percent_posts(percent_list(page, base, max(since, end - 86400_000), end, False))
         seen += len(posts)
         for post in posts:
             post["text"] = re.sub(r"^(?:【[^】]{1,12}】)?(?:@(?:腾讯|微信)[^：]{0,10}：)?", "", post["text"])  # the platform's own name is not the author's word
-            if len(post["text"].strip()) >= 8 and topic_words(rules, f"{post['title']} {post['text'][:300]}"):
+            due = [rule for rule, at in starts if (post["publishedAt"] or started) >= at]
+            if len(post["text"].strip()) >= 8 and topic_words(due, f"{post['title']} {post['text'][:300]}"):
                 hits.append(post)
     if dry_run:
         platforms = {}
@@ -1168,7 +1175,7 @@ def topics_from_percent(cfg, page, base, state, started, rules, dry_run):
         return {"topicSeen": seen, "topicHits": len(hits), "topicPlatforms": platforms}
     added, problem = file_posts(cfg, "percent", hits)
     if not problem:
-        state["percentTopics"] = {"rules": key, "at": started}
+        state["percentTopics"] = {rule_key(rule): started for rule in rules}
     return {"topicSeen": seen, "topicHits": len(hits), "filed": added, **({"topicError": problem} if problem else {})}
 
 

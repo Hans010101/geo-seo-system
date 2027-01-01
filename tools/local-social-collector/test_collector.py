@@ -299,6 +299,19 @@ def test_topic_searches():
     assert state["topicSearched"] == {"tieba": {"x": 1}, "weibo": {"孙割 讨好人格": now, "孙哥 讨好人格": now - 7200_000}}
 
 
+def test_topic_floor():
+    """Posts from before a search's floor are not filed."""
+    now = 1_798_780_000_000
+    posts = [{"url": f"https://tieba.baidu.com/p/{n}", "title": "孙割 不做讨好人格", "text": "孙割 不做讨好人格的帖子", "publishedAt": at} for n, at in ((1, now - 7200_000), (2, now - 60_000))]
+    filed, saved = [], (c.post_json, c.time.sleep, c.deliver)
+    try:
+        c.post_json, c.time.sleep, c.deliver = (lambda cfg, path, body: (filed.extend(p["url"][-1] for p in body["posts"]), (200, {"added": {}}))[1]), lambda _: None, lambda *a: None
+        c.collect_topics({}, None, {"topicFloor": {"tieba": {"孙割 讨好人格": now - 3600_000}}}, now, "tieba", ["孙割 讨好人格"], lambda q, s: posts)
+        assert filed == ["2"]
+    finally:
+        c.post_json, c.time.sleep, c.deliver = saved
+
+
 def test_topic_search_reads_few_notes():
     """小红书 results are titles: a few related notes are opened for the topic's words, each once, and a security check stops it."""
     now = 1_798_780_000_000
@@ -345,6 +358,13 @@ def test_topics_from_percent():
         windows.clear()
         c.topics_from_percent({}, None, {}, state, now + 3600_000, rules + [[["btw"]]], False)
         assert len(windows) == 7  # a new topic looks back again
+        sent.clear()
+        c.percent_query = lambda page, base, start, end, sensitive, offset=0, limit=500: {"monitorLists": [
+            {**item(5, "抖音", "孙宇晨又说微信长不了"), "pubTime": str(now - 2 * 86400_000)}, {**item(6, "抖音", "BTW 解锁暴跌的消息"), "pubTime": str(now - 2 * 86400_000)}]} if end == now + 3600_000 else {}
+        state = {"percentTopics": {c.rule_key(rules[0]): now}}
+        c.topics_from_percent({}, None, {}, state, now + 3600_000, rules + [[["btw"]]], False)
+        assert [p["url"][-1] for p in sent] == ["6"]  # but the old posts of the other topics stay out
+        assert len(state["percentTopics"]) == 2
     finally:
         c.percent_query, c.post_json = saved
 
