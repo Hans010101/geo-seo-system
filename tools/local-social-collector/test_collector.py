@@ -264,6 +264,43 @@ def test_slow_platforms_rest_between_rounds():
     assert set(c.due_later(at(10))) == set(c.due_later(at(23))) == {"xiaohongshu", "genoptima"}
 
 
+def test_topic_searches():
+    """New words first; what was found is filed and, when recent, also sent to the general feed; a refused batch is tried again."""
+    import sqlite3
+    assert c.next_queries(["a", "b", "c"], {"a": 5, "b": 3}, 2) == ["c", "b"]
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE sent (urlHash TEXT PRIMARY KEY, platform TEXT, url TEXT, status TEXT, at INTEGER)")
+    now = 1_798_780_000_000
+    post = lambda n, hours, text: {"url": f"https://m.weibo.cn/detail/{n}", "title": text, "text": text, "publishedAt": now - hours * 3600_000}
+    found = {"孙割 讨好人格": [post(1, 2, "学习孙割，不做讨好人格"), post(2, 60, "孙割 不做讨好人格"), post(3, 2, "今天不做讨好人格"), post(4, 200, "孙割 讨好人格")],
+             "孙哥 讨好人格": [post(5, 1, "学习孙哥，不做讨好人格")]}
+    calls, asked = [], []
+
+    def reply(cfg, path, body):
+        calls.append((path, body))
+        if path == "/special/queries":
+            return 200, {"queries": list(found)}
+        if path == "/special/posts":
+            return (500, {}) if "孙哥" in body["posts"][0]["text"] else (200, {"added": {"t": 2}})
+        return 200, {"status": "inserted"}
+
+    def search(query, since):
+        asked.append((query, since))
+        return found[query]
+    saved = c.post_json, c.time.sleep
+    try:
+        c.post_json, c.time.sleep = reply, lambda _: None
+        state = {"topicSearchedAt": {"孙哥 讨好人格": now - 7200_000, "已归档": 1}}
+        stats = c.collect_topics({}, db, state, now, search)
+    finally:
+        c.post_json, c.time.sleep = saved
+    assert asked == [("孙割 讨好人格", now - c.TOPIC_WINDOW_MS), ("孙哥 讨好人格", now - 3 * 3600_000)]
+    assert [p["url"][-1] for p in calls[1][1]["posts"]] == ["1", "2"]
+    assert [b["url"][-1] for path, b in calls if path == "/ingest"] == ["1"]
+    assert stats["filed"] == 2 and len(stats["errors"]) == 1
+    assert state["topicSearchedAt"] == {"孙割 讨好人格": now, "孙哥 讨好人格": now - 7200_000}
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

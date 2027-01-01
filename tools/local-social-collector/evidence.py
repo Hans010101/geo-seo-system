@@ -31,7 +31,7 @@ SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 BJ = dt.timezone(dt.timedelta(hours=8))
 MAX_HEIGHT = 4000
 MAX_BYTES = 3_800_000
-RUSH_PLATFORMS = "weibo,tieba,bilibili,percent"  # 小红书 keeps its slower rhythm
+RUSH_PLATFORMS = "weibo,topics,tieba,bilibili,percent"  # 小红书 keeps its slower rhythm
 STOP_AFTER_WALLS = 4  # per platform and round: a site that keeps refusing is left alone
 
 GONE = re.compile(
@@ -266,9 +266,13 @@ def run(args):
     return 0
 
 
-def round_near(minute):
-    """The scheduled collection (:05) is about to start or still running: it brings the same posts, and two cannot run at once."""
-    return minute >= 57 or minute < 13
+def rush_collection(minute):
+    """What to collect right away. The scheduled round starts at :05 and two cannot run at once."""
+    if minute >= 57 or minute < 5:
+        return None  # it is about to start and searches the new topic's words first
+    if minute < 15:
+        return ["--platforms", "topics", "--wait"]  # it may have passed that step already
+    return ["--platforms", RUSH_PLATFORMS]
 
 
 def rush(args):
@@ -282,8 +286,8 @@ def rush(args):
         log("rush_failed", http=status, error=work.get("error"))
         return 1
     # Beside the pictures, in its own browser.
-    collector = subprocess.Popen([sys.executable, str(ROOT / "collector.py"), "run", "--platforms", RUSH_PLATFORMS],
-                                 stdout=subprocess.DEVNULL) if work.get("start") and not round_near(dt.datetime.now(BJ).minute) else None
+    wanted = rush_collection(dt.datetime.now(BJ).minute) if work.get("start") else None
+    collector = subprocess.Popen([sys.executable, str(ROOT / "collector.py"), "run", *wanted], stdout=subprocess.DEVNULL) if wanted else None
     if work["tasks"]:
         counts, shots, texts, unsent = check_all(cfg, work["tasks"], args.minutes)
         request(cfg, "/special/rush", {"Content-Type": "application/json"}, b'{"done": true}')

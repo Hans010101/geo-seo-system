@@ -60,6 +60,8 @@ XHS_BODIES_PER_RUN = 5  # note pages opened per round; searches only return titl
 XHS_BODY_TERMS = ("孙宇晨", "波场", "孙割", "Justin Sun", "TRON")  # "孙哥" alone is mostly someone else
 XHS_BODY_PAUSE_MS = 24 * 3600_000  # after a security check, titles only for a day
 WINDOW_MS = 48 * 3600_000
+TOPIC_SEARCHES = 15  # searches with the 专项处置 topics' own words per round, longest-waiting first; about 2 minutes
+TOPIC_WINDOW_MS = 7 * 24 * 3600_000  # a topic looks back this far
 WEIBO_MAX_PAGES = 4  # newest-first pages per keyword; enough to cover the 21:00→03:00→09:00 gaps
 BILI_MAX_PAGES = 2
 STATE = ROOT / "state.json"
@@ -973,9 +975,15 @@ def outbox():
     return db
 
 
+def request_json(cfg, path):
+    return post_json(cfg, path, None)
+
+
 def post_json(cfg, path, body):
+    """A POST, or a GET when there is no body."""
     request = urllib.request.Request(
-        cfg["endpoint"].rstrip("/") + path, data=json.dumps(body, ensure_ascii=False).encode(), method="POST",
+        cfg["endpoint"].rstrip("/") + path, data=None if body is None else json.dumps(body, ensure_ascii=False).encode(),
+        method="GET" if body is None else "POST",
         headers={"Authorization": "Bearer " + cfg["token"], "Content-Type": "application/json",
                  "User-Agent": "trongeo-local-collector/1"})
     try:
@@ -1039,6 +1047,58 @@ def deliver(cfg, db, platform, posts, stats):
         stats["outcomes"][outcome] = stats["outcomes"].get(outcome, 0) + 1
 
 
+# ---------------------------------------------------------------- 专项处置关键词
+def next_queries(queries, searched, limit=TOPIC_SEARCHES):
+    """Never searched first (a topic just opened), then the longest waiting."""
+    return sorted(queries, key=lambda q: searched.get(q, 0))[:limit]
+
+
+def collect_topics(cfg, db, state, started, search, dry_run=False):
+    """Searches 微博 with the topics' own words. The server files every post that contains them, also those the general
+    feed leaves out; recent ones go to the general feed as well."""
+    stats = {"found": 0, "fresh": 0, "sent": 0, "outcomes": {}, "errors": [], "capped": False, "searches": 0, "filed": 0}
+    status, body = request_json(cfg, "/special/queries")
+    if status != 200:
+        stats["errors"].append(f"queries HTTP {status}")
+        return stats
+    queries = body["queries"]
+    searched = {q: at for q, at in (state.get("topicSearchedAt") or {}).items() if q in queries}
+    for query in next_queries(queries, searched):
+        try:
+            posts = search(query, max(started - TOPIC_WINDOW_MS, searched.get(query, 0) - 3600_000))
+        except NeedsUser as reason:
+            stats["errors"].append(str(reason))
+            break
+        except Exception as error:  # network hiccup on one search
+            stats["errors"].append(f"{query}: {str(error)[:160]}")
+            continue
+        stats["searches"] += 1
+        stats["found"] += len(posts)
+        hits = [p for p in posts if p["publishedAt"] and started - TOPIC_WINDOW_MS <= p["publishedAt"] <= started + 3600_000
+                and len(p["text"].strip()) >= 8 and mentions(query, p["title"] + " " + p["text"])]
+        stats["fresh"] += len(hits)
+        if dry_run:
+            stats.setdefault("samples", []).extend(
+                f"{dt.datetime.fromtimestamp(p['publishedAt'] / 1000, BJ):%m-%d %H:%M} {p['title'][:30]}" for p in hits[:3])
+            continue
+        if hits:
+            status, body = post_json(cfg, "/special/posts", {"posts": [
+                {"channel": "weibo", "url": p["url"], "title": p["title"][:500], "text": p["text"][:1000], "publishedAt": p["publishedAt"],
+                 "access": "public", "completenessVerified": False, "collector": "local_browser",
+                 **({"metrics": p["metrics"]} if p.get("metrics") else {})} for p in hits[:50]]})
+            if status != 200:
+                stats["errors"].append(f"{query}: HTTP {status} {str(body.get('error', ''))[:120]}")
+                continue  # not marked as searched: the next round tries it again
+            stats["filed"] += sum(body["added"].values())
+            if not stats["capped"] and not stats.get("offline"):
+                deliver(cfg, db, "weibo", [p for p in hits if p["publishedAt"] >= started - WINDOW_MS + 3600_000
+                                           and any(mentions(k, p["title"] + " " + p["text"]) for k in KEYWORDS)], stats)
+        searched[query] = started
+        time.sleep(random.uniform(2, 4))
+    state["topicSearchedAt"] = searched
+    return stats
+
+
 # ---------------------------------------------------------------- commands
 def browser(playwright, headless=True):
     PROFILE.mkdir(parents=True, exist_ok=True)
@@ -1058,7 +1118,8 @@ def run(args):
     cfg = None if args.dry_run else config()
     lock = open(ROOT / "run.lock", "w")
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A topic opened while a round is running waits for it; everything else gives way.
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if getattr(args, "wait", False) else fcntl.LOCK_NB))
     except BlockingIOError:
         log("skip", reason="another run is active")
         return 0
@@ -1084,6 +1145,12 @@ def run(args):
                 stats = {"found": 0, "errors": [f"{type(error).__name__}: {str(error)[:160]}"]}
             report["market"] = {"discovered": stats["found"], **({"error": stats["errors"][0]} if stats["errors"] else {})}
             log("platform", platform="market", **stats)
+        if not selected or "topics" in selected:
+            try:
+                log("platform", platform="topics", **collect_topics(
+                    cfg or config(), db, state, started, lambda query, since_ms: search_weibo(page, context, query, since_ms), args.dry_run))
+            except Exception as error:
+                log("platform", platform="topics", errors=[f"{type(error).__name__}: {str(error)[:160]}"])
         searches = (
             ("weibo", KEYWORDS, lambda kw: search_weibo(page, context, kw, since["weibo"])),
             ("tieba", TIEBA_KEYWORDS, lambda kw: search_tieba(page, kw)),
@@ -1154,7 +1221,7 @@ def run(args):
         log("dry-run done", report=report)
         return 0
     STATE.write_text(json.dumps(state))
-    status, body = post_json(cfg, "/report", {"platforms": report})
+    status = post_json(cfg, "/report", {"platforms": report})[0] if report else 200
     summary = {"started": started, "finished": now_ms(), "report": report, "heartbeat": status}
     (ROOT / "last-run.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2))
     with open(ROOT / "runs.jsonl", "a") as runs:
@@ -1352,7 +1419,8 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     run_parser = sub.add_parser("run")
     run_parser.add_argument("--dry-run", action="store_true", help="search only; send nothing")
-    run_parser.add_argument("--platforms", help="comma-separated subset, e.g. bilibili,xiaohongshu")
+    run_parser.add_argument("--platforms", help="comma-separated subset, e.g. bilibili,xiaohongshu; topics = the 专项处置 words")
+    run_parser.add_argument("--wait", action="store_true", help="wait for a running round instead of giving way")
     run_parser.set_defaults(func=run)
     login_parser = sub.add_parser("login")
     login_parser.add_argument("platform", choices=["weibo", "xiaohongshu", "percent", "genoptima"])
