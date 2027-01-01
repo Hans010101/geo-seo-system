@@ -19,6 +19,11 @@ def verdict(platform, text, http=200, url="https://site.example/post/1", title="
     return e.judge(platform, http, url, title, text, post_id)
 
 
+def test_binance_human_check():
+    text = "我们需要确认您是人类\n在继续操作之前，请完成安全检查。此步骤将验证您不是机器人。"
+    assert e.judge("币安广场", 202, "https://www.binance.com/zh-CN/square/post/1", "我们需要确认您是人类", text, None) == "wall"
+
+
 def test_deleted():
     assert verdict("微博", "该微博不存在 返回首页") == "gone"
     assert verdict("好看视频", "该视频已经删除了~") == "gone"

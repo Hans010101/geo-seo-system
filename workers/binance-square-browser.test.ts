@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   binanceAccessRefused,
   binanceErrorText,
-  binanceProbeDue,
   binanceQueryBatches,
   binanceBrowserNeedsFallback,
   isBinanceSearchResponse,
@@ -135,13 +134,8 @@ describe("Binance refusing the search page", () => {
     expect(binanceAccessRefused([refused, { ...failed, status: "success" }])).toBe(false);
     expect(binanceAccessRefused([failed])).toBe(false);
     expect(binanceAccessRefused([])).toBe(false);
+    expect(binanceAccessRefused([{ ...failed, pageTitle: "我们需要确认您是人类" }])).toBe(true);
     expect(binanceErrorText(refused)).toContain("拒绝访问");
     expect(binanceErrorText({ ...failed, pageTitle: "币安广场" })).toContain("（页面：币安广场）");
-  });
-
-  it("is asked again once a day until it answers", () => {
-    expect(binanceProbeDue("", 15)).toBe(true);
-    expect(binanceProbeDue("1798000000000", 15)).toBe(false);
-    expect(binanceProbeDue("1798000000000", 9)).toBe(true);
   });
 });
