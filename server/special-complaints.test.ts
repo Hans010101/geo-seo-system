@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { listSpecialTasks, postKey, type SpecialD1 } from "./special-auto";
 import {
   claimComplaints, complaintQueue, confirmComplaints, DAILY_LIMIT, dismissComplaints, draftComplaints, fileComplaints, latestComplaints, markFiled, parseAccounts, parseComplaintResult, parseReviews, REPEAT_AFTER_MS, RULES_SINCE, TARGET_SINCE,
-  queueNewViolations, queueRequested, reviewNewPosts, saveComplaintResult, savePostText, STALE_CLAIM_MS, type Reviewer,
+  queueViolations, queueRequested, reviewNewPosts, saveComplaintResult, savePostText, STALE_CLAIM_MS, type Reviewer,
 } from "./special-complaints";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 
@@ -65,7 +65,7 @@ describe("X: prepared here, filed by a person", () => {
     t.run("UPDATE specialEntries SET evidenced = 1, firstSeenDate = '2027-01-01'");
     await reviewNewPosts(t.client, reviewer(true), 48, NOW);
     expect(await fileComplaints(t.client, "a", "me", reviewer(true), undefined, NOW)).toMatchObject({ queued: 0, left: 0 });
-    expect(await queueNewViolations(t.client, NOW)).toBe(0);
+    expect(await queueViolations(t.client, NOW)).toBe(0);
     expect(await queueRequested(t.client, NOW)).toBe(0);
     expect((await complaintQueue(t.client, NOW)).queued).toEqual({});
     expect((await confirmComplaints(t.client, "a", [item(1)], "me", NOW)).refused).toEqual([{ seq: 1, reason: "暂不支持X" }]);
@@ -173,9 +173,9 @@ describe("the full text", () => {
     t.entry("a", 1, 1);
     t.run("UPDATE specialEntries SET firstSeenDate = '2027-01-01'");
     await reviewNewPosts(t.client, reviewer(true, [], true), 48, NOW);
-    expect(await queueNewViolations(t.client, NOW)).toBe(0);
+    expect(await queueViolations(t.client, NOW)).toBe(0);
     t.run("UPDATE specialEntries SET evidenced = 1");
-    expect(await queueNewViolations(t.client, NOW)).toBe(1);
+    expect(await queueViolations(t.client, NOW)).toBe(1);
   });
 });
 
@@ -266,7 +266,7 @@ describe("only posts against him", () => {
   it("an older 待确认 is neither shown nor filed until it is read again", async () => {
     const t = await setup();
     expect((await latestComplaints(t.client)).size).toBe(0);
-    expect(await queueNewViolations(t.client, NOW)).toBe(0);
+    expect(await queueViolations(t.client, NOW)).toBe(0);
     expect(await reviewNewPosts(t.client, reviewer(false), 48, NOW)).toMatchObject({ reviewed: 1, suggested: 0 });
     expect(t.state()).toEqual([{ state: "clear", n: 1 }]);
     expect(await reviewNewPosts(t.client, reviewer(true), 48, NOW + 1)).toMatchObject({ reviewed: 0 });
@@ -389,21 +389,22 @@ describe("complaints", () => {
     expect(rows("SELECT linkStatus s, complained c FROM specialEntries")).toEqual([{ s: "valid", c: 0 }]);
   });
 
-  it("files new violations by itself once the screenshot is kept, and nothing else", async () => {
+  it("files violations by itself once the screenshot is kept, old posts too, but none complained about before", async () => {
     const { client, entry, rows, run } = makeDb();
     [1, 2, 3, 4, 5, 6].forEach(n => entry("a", n, n));
     run("UPDATE specialEntries SET firstSeenDate = '2027-01-01', evidenced = 1");
-    run("UPDATE specialEntries SET firstSeenDate = '2026-12-20' WHERE seq = 2"); // an old post waits for the admin
+    run("UPDATE specialEntries SET firstSeenDate = '2026-12-20' WHERE seq = 2");
     run("UPDATE specialEntries SET evidenced = 0 WHERE seq = 3");
     await reviewNewPosts(client, async posts => posts.map(p => ({ i: p.i, category: p.i === 5 ? null : "abuse" as const, basis: "傻X", statement: p.i === 5 ? "" : "正文用脏话辱骂当事人" })), 48, NOW);
     run("UPDATE specialEntries SET linkStatus = 'dead' WHERE seq = 4");
     await dismissComplaints(client, "a", [5], NOW);
+    entry("b", 1, 1, { complained: 1 }); // the first post was complained about in another topic
     expect((await complaintQueue(client, NOW)).queued).toEqual({ 微博: 1 });
-    expect(rows("SELECT url, confirmedBy FROM specialComplaints WHERE state = 'queued'")).toEqual([{ url: "https://m.weibo.cn/detail/5000000000001", confirmedBy: "auto" }]);
-    expect(rows("SELECT state FROM specialComplaints ORDER BY url").map(r => r.state)).toEqual(["queued", "suggested", "suggested", "suggested", "dismissed", "clear"]);
+    expect(rows("SELECT url, confirmedBy FROM specialComplaints WHERE state = 'queued'")).toEqual([{ url: "https://m.weibo.cn/detail/5000000000002", confirmedBy: "auto" }]);
+    expect(rows("SELECT state FROM specialComplaints ORDER BY url").map(r => r.state)).toEqual(["suggested", "queued", "suggested", "suggested", "dismissed", "clear"]);
     run("UPDATE specialEntries SET evidenced = 1 WHERE seq = 3");
-    expect(await queueNewViolations(client, NOW)).toBe(1);
-    expect(await queueNewViolations(client, NOW)).toBe(0);
+    expect(await queueViolations(client, NOW)).toBe(1);
+    expect(await queueViolations(client, NOW)).toBe(0);
   });
 
   it("remembers what it read for 再投诉", async () => {

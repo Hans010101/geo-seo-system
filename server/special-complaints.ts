@@ -1,5 +1,5 @@
 // 专项处置投诉：模型逐条核对原文并起草说明 → 排队 → 本机 complaint.py 提交 → 结果写回台账。
-// 新收录、核对出违规且已截图的帖子自动排队（用户 2026-12-31 要求）；旧帖和再投诉仍要管理员在页面确认。
+// 核对出违规且已截图、还没投诉过的帖子自动排队，新帖旧帖一样（用户 2027-01-01 要求）；投过的要再投，由管理员点“再投诉”。
 import { postKey, type SpecialD1 } from "./special-auto";
 
 const DAY = 86_400_000;
@@ -411,20 +411,19 @@ export async function markFiled(client: SpecialD1, slug: string, seq: number, by
   return { filed: (await saveComplaintResult(client, { id: Number(c.id), status: "done", note: "", shot: false }, null, now)).updated };
 }
 
-/** Posts filed today or yesterday count as new. */
-const NEW_FOR = DAY;
-/** New posts with a violation the model quoted, 疑似 included, go straight to the queue, but only once their screenshot is kept: a complaint may take the post down. */
-export async function queueNewViolations(client: SpecialD1, now = Date.now()) {
+/** Posts with a violation the model quoted, 疑似 included, go straight to the queue the first time, but only once their screenshot is kept: a complaint may take the post down. */
+export async function queueViolations(client: SpecialD1, now = Date.now()) {
   const res = await client.prepare(`UPDATE specialComplaints SET state = 'queued', confirmedBy = 'auto', confirmedAt = ?1, updatedAt = ?1
       WHERE state = 'suggested' AND updatedAt >= ${TARGET_SINCE} AND platform IN (${AUTO_PLATFORMS}) AND length(COALESCE(statement, '')) >= 8 AND EXISTS (SELECT 1 FROM specialEntries e JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
-        WHERE e.url = specialComplaints.url AND e.evidenced = 1 AND e.linkStatus = 'valid' AND e.complained = 0 AND e.firstSeenDate >= ?2)`)
-    .bind(now, new Date(now + BJ - NEW_FOR).toISOString().slice(0, 10)).run();
+        WHERE e.url = specialComplaints.url AND e.evidenced = 1 AND e.linkStatus = 'valid')
+        AND NOT EXISTS (SELECT 1 FROM specialEntries e WHERE e.url = specialComplaints.url AND e.complained = 1)`)
+    .bind(now).run();
   return Number(res.meta?.changes ?? 0);
 }
 
 /** What the Mac looks at every few minutes before it starts a browser at all. */
 export async function complaintQueue(client: SpecialD1, now = Date.now()) {
-  await queueNewViolations(client, now);
+  await queueViolations(client, now);
   await queueRequested(client, now);
   const [rows, accounts] = await Promise.all([
     client.prepare("SELECT platform, COUNT(*) n, SUM(COALESCE(confirmedBy, '') != 'auto') manual FROM specialComplaints WHERE state = 'queued' GROUP BY platform").all<{ platform: string; n: number; manual: number }>(),
