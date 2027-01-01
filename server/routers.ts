@@ -3298,6 +3298,11 @@ const specialRouter = router({
     const { specialAdmin } = await import("./special-topics");
     return specialAdmin.dismissComplaints(input.slug, input.seqs);
   }),
+  // An X post the admin has reported on X.
+  markFiled: adminProcedure.input(z.object({ slug: z.string().max(80), seq: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
+    const { specialAdmin } = await import("./special-topics");
+    return specialAdmin.markFiled(input.slug, input.seq, ctx.user.name || ctx.user.email || String(ctx.user.id));
+  }),
 });
 
 export const appRouter = router({

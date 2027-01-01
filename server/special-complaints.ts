@@ -8,10 +8,13 @@ const stamp = (ms: number) => new Date(ms + BJ).toISOString().slice(5, 16).repla
 
 /** Platforms complaint.py can submit to. */
 export const COMPLAINT_PLATFORMS = ["微博", "头条"] as const;
+const AUTO_PLATFORMS = COMPLAINT_PLATFORMS.map(p => `'${p}'`).join(", ");
+/** X forbids reports sent by software without its written consent: the system finds and prepares them, a person files each one on X, once. */
+export const MANUAL_PLATFORM = "X";
 export const COMPLAINT_CATEGORIES = { abuse: "辱骂攻击", privacy: "泄露隐私", impersonation: "冒充仿冒", scam: "诈骗引流", rude: "不友善言论", vulgar: "低俗内容", clickbait: "标题党夸大", divert: "蹭热点引流", gender: "挑动性别对立", ai: "未标AI生成", false: "不实信息" } as const;
 export type ComplaintCategory = keyof typeof COMPLAINT_CATEGORIES;
-/** 微博 asks for real-name authorization before 不实信息, 标题党 and 性别对立, and has no category for mere impersonation. */
-export const UNSUPPORTED: Record<string, ComplaintCategory[]> = { 微博: ["false", "impersonation", "clickbait", "gender"] };
+/** 微博 asks for real-name authorization before 不实信息, 标题党 and 性别对立, and has no category for mere impersonation. X has no rule against the ones listed. */
+export const UNSUPPORTED: Record<string, ComplaintCategory[]> = { 微博: ["false", "impersonation", "clickbait", "gender"], X: ["false", "rude", "vulgar", "clickbait", "divert", "ai"] };
 const isCategory = (v: unknown): v is ComplaintCategory => typeof v === "string" && v in COMPLAINT_CATEGORIES;
 
 /** Sent, but nobody saw the platform's answer. Set by the Mac (complaint.py) too. */
@@ -43,7 +46,7 @@ export function reviewPrompt(posts: ReviewPost[]) {
 - divert：借热点把人往别处带：留联系方式、群号、外部链接、“关注私信领取”、带货推广，或者正文与所带的热点话题、人名基本无关。basis 摘引流的那句话或无关的话题标签。
 - gender：发帖人自己把全体男性或全体女性当作攻击对象，如“女人都是捞女”“男的没一个好东西”。讨论性别议题、转述别人的这类言论不算。
 - ai：正文自己露出由 AI 生成的痕迹（如“作为一个AI”“以下是为您生成的”“由某某AI生成”），又没有声明是 AI 内容。不能凭文风猜。
-微博的帖子不要用 impersonation、clickbait、gender 这三类。
+微博的帖子不要用 impersonation、clickbait、gender 这三类；X 的帖子只用 abuse、privacy、impersonation、scam、gender 这五类。
 一条帖子符合多类时，选原话最清楚的一类；同样清楚时按上面的顺序选靠前的。
 
 sure：原话清楚、多数审核员都会认定的填 true；带有侮辱或攻击意味、但说重说轻有争议的填 false（疑似）。
@@ -157,15 +160,18 @@ async function reviewRows(client: SpecialD1, rows: EntryRow[], review: Reviewer)
   return out;
 }
 
-/** 微博/头条 posts nobody has complained about: each is read once its page text is there, and a 未见违规 from before that is read again. */
+/**
+ * 微博/头条 posts nobody has complained about: each is read once its page text is there, and a 未见违规 from before that is read again.
+ * X posts are collected with their whole text, so they only wait for the screenshot; they come last.
+ */
 export async function reviewNewPosts(client: SpecialD1, review: Reviewer, limit = 96, now = Date.now()) {
-  const marks = COMPLAINT_PLATFORMS.map(() => "?").join(", ");
   const [rows, known, complained, pages] = await Promise.all([
     client.prepare(`SELECT e.topicSlug, e.seq, e.title, e.platform, e.url, e.author, e.summary, c.configKey asked FROM specialEntries e
         JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
         LEFT JOIN sysConfigs c ON c.configKey = '${REQUEST_KEY}' || e.topicSlug
-        WHERE e.platform IN (${marks}) AND e.linkStatus = 'valid' AND (e.complained = 0 OR c.configKey IS NOT NULL) AND e.url IS NOT NULL AND e.url != ''
-        ORDER BY c.configKey IS NULL, e.publishedAt DESC`).bind(...COMPLAINT_PLATFORMS).all<EntryRow & { asked: string | null }>(),
+        WHERE (e.platform IN (${AUTO_PLATFORMS}) OR (e.platform = '${MANUAL_PLATFORM}' AND (e.evidenced = 1 OR e.shotTries >= 3)))
+          AND e.linkStatus = 'valid' AND (e.complained = 0 OR c.configKey IS NOT NULL) AND e.url IS NOT NULL AND e.url != ''
+        ORDER BY e.platform = '${MANUAL_PLATFORM}', c.configKey IS NULL, e.publishedAt DESC`).all<EntryRow & { asked: string | null }>(),
     client.prepare("SELECT postKey, state, updatedAt FROM specialComplaints WHERE id IN (SELECT MAX(id) FROM specialComplaints GROUP BY postKey)").all<{ postKey: string; state: string; updatedAt: number }>(),
     client.prepare("SELECT DISTINCT url FROM specialEntries WHERE complained = 1 AND url IS NOT NULL").all<{ url: string }>(),
     pageReads(client),
@@ -176,7 +182,8 @@ export async function reviewNewPosts(client: SpecialD1, review: Reviewer, limit 
   const todo: EntryRow[] = [];
   for (const r of rows.results) {
     const key = postKey(r.url)!;
-    if (skip.has(key) || !pages.has(key) || (!r.asked && before.has(key))) continue;
+    const byHand = r.platform === MANUAL_PLATFORM;
+    if (skip.has(key) || (!byHand && !pages.has(key)) || ((byHand || !r.asked) && before.has(key))) continue;
     skip.add(key);
     todo.push(r);
   }
@@ -272,7 +279,7 @@ export async function queueRequested(client: SpecialD1, now = Date.now()) {
       WHERE e.url = specialComplaints.url AND e.linkStatus = 'valid' AND (e.evidenced = 1 OR e.shotTries >= 3) AND COALESCE(e.firstSeenDate, '') <= json_extract(c.configValue, '$.day')`;
   const res = await client.prepare(`UPDATE specialComplaints SET state = 'queued', confirmedAt = ?1, updatedAt = ?1,
       confirmedBy = (SELECT json_extract(c.configValue, '$.by') ${from} LIMIT 1), round = (SELECT MAX(COALESCE(e.complaintCount, 0)) + 1 ${from})
-      WHERE state = 'suggested' AND length(COALESCE(statement, '')) >= 8 AND EXISTS (SELECT 1 ${from})`).bind(now).run();
+      WHERE state = 'suggested' AND platform IN (${AUTO_PLATFORMS}) AND length(COALESCE(statement, '')) >= 8 AND EXISTS (SELECT 1 ${from})`).bind(now).run();
   return Number(res.meta?.changes ?? 0);
 }
 
@@ -385,12 +392,24 @@ export async function saveComplaintResult(client: SpecialD1, r: ComplaintResult,
   return { updated: 1 };
 }
 
+/** 已投诉 on an X post: the person has filed it there, so it goes into the ledger like any other complaint. */
+export async function markFiled(client: SpecialD1, slug: string, seq: number, by: string, now = Date.now()) {
+  const r = (await entryRows(client, slug, [seq]))[0];
+  if (!r?.url || r.platform !== MANUAL_PLATFORM) return { filed: 0 };
+  const c = await client.prepare("SELECT id FROM specialComplaints WHERE postKey = ? AND state = 'suggested' ORDER BY id DESC LIMIT 1").bind(postKey(r.url)).first<{ id: number }>();
+  if (!c) return { filed: 0 };
+  const taken = await client.prepare("UPDATE specialComplaints SET state = 'running', round = ?, confirmedBy = ?, confirmedAt = ?, claimedAt = ?, updatedAt = ? WHERE id = ? AND state = 'suggested'")
+    .bind(Number(r.complaintCount ?? 0) + 1, by, now, now, now, c.id).run();
+  if (!taken.meta?.changes) return { filed: 0 };
+  return { filed: (await saveComplaintResult(client, { id: Number(c.id), status: "done", note: "", shot: false }, null, now)).updated };
+}
+
 /** Posts filed today or yesterday count as new. */
 const NEW_FOR = DAY;
 /** New posts with a violation the model quoted, 疑似 included, go straight to the queue, but only once their screenshot is kept: a complaint may take the post down. */
 export async function queueNewViolations(client: SpecialD1, now = Date.now()) {
   const res = await client.prepare(`UPDATE specialComplaints SET state = 'queued', confirmedBy = 'auto', confirmedAt = ?1, updatedAt = ?1
-      WHERE state = 'suggested' AND length(COALESCE(statement, '')) >= 8 AND EXISTS (SELECT 1 FROM specialEntries e JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
+      WHERE state = 'suggested' AND platform IN (${AUTO_PLATFORMS}) AND length(COALESCE(statement, '')) >= 8 AND EXISTS (SELECT 1 FROM specialEntries e JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
         WHERE e.url = specialComplaints.url AND e.evidenced = 1 AND e.linkStatus = 'valid' AND e.complained = 0 AND e.firstSeenDate >= ?2)`)
     .bind(now, new Date(now + BJ - NEW_FOR).toISOString().slice(0, 10)).run();
   return Number(res.meta?.changes ?? 0);
