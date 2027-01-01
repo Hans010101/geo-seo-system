@@ -38,7 +38,7 @@ GONE = re.compile(
 # Said by the player itself; the page around it is long, so these count on a page of any length.
 GONE_ANYWHERE = re.compile(r"你要观看的(视频|图文|内容)不存在")
 WALL = re.compile(
-    r"环境异常|完成验证后即可|安全验证|拖动滑块|请完成验证|验证码|Request blocked|访问被阻断|403 ERROR|Access denied|Just a moment|"
+    r"环境异常|确认您是人类|Human Verification|完成验证后即可|安全验证|拖动滑块|请完成验证|验证码|Request blocked|访问被阻断|403 ERROR|Access denied|Just a moment|"
     r"verify you are human|Verifying you are human|访问频次过高|系统繁忙|请在微信客户端打开|当前微信版本较低|安全限制|当前笔记暂时无法浏览|"
     r"需要登录才能|暂时限制本次访问", re.I)
 WALL_URL = re.compile(r"captcha|wappass|/verify|passport\.|/login|/signin|visitor", re.I)

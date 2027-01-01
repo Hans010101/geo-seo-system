@@ -111,7 +111,6 @@ import {
   binanceAccessRefused,
   binanceBrowserNeedsFallback,
   binanceErrorText,
-  binanceProbeDue,
   binanceQueryBatches,
   type BinanceBrowserSearchResult,
 } from "./binance-square-browser";
@@ -907,8 +906,7 @@ async function bootstrap(task: BootstrapTask, env: QueueEnv): Promise<void> {
     priority: item.priority,
   }));
   const isNews = task.profile === "monitor_primary_news";
-  const runBinance = binanceDue(task, env) && (Boolean(task.forceBinance) ||
-    binanceProbeDue(await db.getSysConfig(BINANCE_REFUSED_KEY), shanghaiParts(task.scheduledTime).hour));
+  const runBinance = binanceDue(task, env);
   const runChineseSocial = chineseSocialDue(task, env);
   const chineseSocialKeywordCount = configuredChineseSocialKeywords(env, keywords).length;
   const chineseSocialSerperCalls = runChineseSocial
