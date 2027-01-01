@@ -149,7 +149,10 @@ async function ensureTweets(opts?: SearchOpts): Promise<Tw[]> {
   // (2) 关键词提及
   const perAuthor = new Map<string, number>();
   let searchesOk = true;
+  // Top reads the same 48 hours every time, so the hourly rounds in between skip it: it would only spend quota.
+  const skipTop = new Date(startedAt + 8 * HOUR).getUTCHours() % 2 === 0;
   for (const lane of SEARCH_LANES) {
+    if (skipTop && lane.product === "Top") continue;
     try {
       let cursor = "";
       for (let page = 0; page < lane.pages; page++) {

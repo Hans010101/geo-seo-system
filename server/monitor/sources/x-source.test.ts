@@ -25,7 +25,7 @@ const tweet = { id: "1", text: "孙宇晨谈波场 TRON 最新发展", author: {
 describe("X collection error reporting", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-10-13T08:00:00Z"));
+    vi.setSystemTime(new Date("2026-10-13T09:00:00Z"));
     vi.clearAllMocks();
     __resetXCache();
     mocks.getKey.mockResolvedValue({ apiKey: "test-secret" });
@@ -138,6 +138,13 @@ describe("X collection error reporting", () => {
     await xSource.search("孙宇晨");
     expect(since()).toEqual([["Latest", 2 + 1 / 6], ["Top", 48], ["Top", 48], ["Latest", 2 + 1 / 6]]);
     expect(mocks.setConfig).toHaveBeenCalledWith("monitor_x_last_success_at", String(Date.now()));
+  });
+
+  it("leaves the 48-hour Top searches out of the rounds on even hours", async () => {
+    vi.setSystemTime(Date.now() + 3_600_000);
+    mocks.getConfig.mockImplementation(async (key: string) => key === "monitor_x_last_success_at" ? String(Date.now() - 3_600_000) : null);
+    await xSource.search("孙宇晨");
+    expect(since().map(([product]) => product)).toEqual(["Latest", "Latest"]);
   });
 
   it("reaches back over an outage, at most 7 days, and keeps the mark when a search fails", async () => {

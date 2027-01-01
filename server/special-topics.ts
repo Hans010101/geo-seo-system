@@ -11,6 +11,7 @@ import {
   establishTopic, matchesRule, parseRule, parseRuleText, previewRule, ruleText, runSpecialRound, setTopicStatus, updateTopicWords, type RuleArticle, type SpecialD1, postKey,
 } from "./special-auto";
 
+import { markRush } from "./special-rush";
 import { findNewEvents, NEW_EVENTS_KEY, parseNewEvents, type BriefEventRef } from "./special-events";
 
 type D1Like = SpecialD1;
@@ -86,10 +87,25 @@ export const specialAdmin = {
     const row = slug ? await client.prepare("SELECT rule FROM specialTopics WHERE slug = ?").bind(slug).first<{ rule: string | null }>() : null;
     return previewRule(client, { ...(parseRule(row?.rule ?? null) ?? {}), all: parseRuleText(words) });
   },
-  establish: async (input: { name: string; words: string; eventKey?: string | null }) =>
-    establishTopic(await d1(), { name: input.name, rule: { all: parseRuleText(input.words) }, eventKey: input.eventKey }),
-  setStatus: async (slug: string, status: "active" | "archived") => setTopicStatus(await d1(), slug, status),
-  updateWords: async (slug: string, words: string) => updateTopicWords(await d1(), slug, parseRuleText(words)),
+  // What an admin does by hand starts at once; everything else follows the schedule.
+  establish: async (input: { name: string; words: string; eventKey?: string | null }) => {
+    const client = await d1();
+    const result = await establishTopic(client, { name: input.name, rule: { all: parseRuleText(input.words) }, eventKey: input.eventKey });
+    if (result.created) await markRush(client, result.slug);
+    return result;
+  },
+  setStatus: async (slug: string, status: "active" | "archived") => {
+    const client = await d1();
+    const result = await setTopicStatus(client, slug, status);
+    if (result.changed && status === "active") await markRush(client, slug);
+    return result;
+  },
+  updateWords: async (slug: string, words: string) => {
+    const client = await d1();
+    const result = await updateTopicWords(client, slug, parseRuleText(words));
+    if (result.changed) await markRush(client, slug);
+    return result;
+  },
   draftComplaints: async (slug: string, seqs: number[]) => draftComplaints(await d1(), slug, seqs, await modelReviewer()),
   fileComplaints: async (slug: string, by: string, seqs?: number[]) => fileComplaints(await d1(), slug, by, await modelReviewer(), seqs),
   confirmComplaints: async (slug: string, items: ComplaintItem[], by: string) => confirmComplaints(await d1(), slug, items, by),

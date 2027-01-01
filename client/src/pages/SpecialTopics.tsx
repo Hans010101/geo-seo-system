@@ -133,7 +133,7 @@ function TopicDialog({ draft, onClose, onDone }: { draft: Draft; onClose: () => 
   const fail = (e: { message: string }) => toast.error(e.message);
   const establish = trpc.special.establish.useMutation({
     onError: fail,
-    onSuccess: async r => { await utils.special.invalidate(); toast.success(r.created ? `已立项，收录 ${r.added} 条` : "这个事件已经立过项"); onDone(r.slug); },
+    onSuccess: async r => { await utils.special.invalidate(); toast.success(r.created ? `已立项，收录 ${r.added} 条，正在采集和截图` : "这个事件已经立过项"); onDone(r.slug); },
   });
   const update = trpc.special.updateWords.useMutation({
     onError: fail, onSuccess: async () => { await utils.special.invalidate(); toast.success("关键词已更新，下一轮生效"); onDone(null); },
@@ -172,7 +172,7 @@ function EstablishBox({ event, topic, canEdit, onDraft }: { event: Overview["das
   const [asking, setAsking] = useState(false);
   const onError = (e: { message: string }) => toast.error(e.message);
   const establish = trpc.special.establish.useMutation({
-    onError, onSuccess: async r => { await utils.special.invalidate(); toast.success(r.created ? `已立项，收录 ${r.added} 条` : "这个事件已经立过项"); },
+    onError, onSuccess: async r => { await utils.special.invalidate(); toast.success(r.created ? `已立项，收录 ${r.added} 条，正在采集和截图` : "这个事件已经立过项"); },
   });
   const setStatus = trpc.special.setStatus.useMutation({
     onError, onSuccess: async (_r, v) => { await utils.special.invalidate(); toast.success(v.status === "archived" ? "已取消立项" : "已恢复立项"); },

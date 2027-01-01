@@ -14,7 +14,7 @@ GenOptima AI answers are mirrored as-is to /external-geo. Both are read with the
 through the requests their web pages already make; no credential is stored by this script.
 
 Commands:
-  collector.py run              one collection run (launchd: 9/11/13/15/17/19/21/3 o'clock)
+  collector.py run              one collection run (launchd: hourly 7-23, then 1/3/5 o'clock)
   collector.py login weibo      open a visible Chrome window and wait for a QR-code login
   collector.py login xiaohongshu
   collector.py login percent    百分点 Mediaforce (WeChat QR / SMS code, entered by the user).
@@ -53,6 +53,9 @@ KEYWORDS = ("孙宇晨", "波场", "TRON", "Justin Sun", "孙哥", "孙割", "�
 TIEBA_KEYWORDS = ("孙宇晨", "波场", "孙割", "孙宇晨 HTX")
 BILI_KEYWORDS = tuple(k for k in KEYWORDS if k != "TRON")  # on Bilibili "TRON" is mostly e-tron/M-Tron noise
 XHS_KEYWORDS = ("孙宇晨", "波场", "孙哥", "孙割", "Justin Sun")  # fewer searches on the strictest site
+# Hourly rounds leave these two alone in between: 小红书 is the strictest site, GenOptima delivers a few batches a day.
+SLOW_PLATFORMS = ("xiaohongshu", "genoptima")
+SLOW_HOURS = (3, 9, 11, 13, 15, 17, 19, 21)
 XHS_BODIES_PER_RUN = 5  # note pages opened per round; searches only return titles
 XHS_BODY_TERMS = ("孙宇晨", "波场", "孙割", "Justin Sun", "TRON")  # "孙哥" alone is mostly someone else
 XHS_BODY_PAUSE_MS = 24 * 3600_000  # after a security check, titles only for a day
@@ -1046,6 +1049,11 @@ def browser(playwright, headless=True):
         viewport={"width": 1280, "height": 900}, ignore_default_args=["--use-mock-keychain"])
 
 
+def due_later(at):
+    """Platforms this hour's round leaves out."""
+    return () if dt.datetime.fromtimestamp(at / 1000, BJ).hour in SLOW_HOURS else SLOW_PLATFORMS
+
+
 def run(args):
     cfg = None if args.dry_run else config()
     lock = open(ROOT / "run.lock", "w")
@@ -1064,6 +1072,7 @@ def run(args):
     # Page back to the previous successful run (capped at 48h) so overnight gaps are covered.
     since = {name: max(started - WINDOW_MS, int(state.get(f"{name}SuccessAt") or 0)) for name in ("weibo", "bilibili")}
     selected = set(args.platforms.split(",")) if getattr(args, "platforms", None) else None
+    resting = due_later(started) if not selected else ()
     with sync_playwright() as playwright:
         context = browser(playwright)
         page = context.new_page()
@@ -1082,7 +1091,7 @@ def run(args):
             ("xiaohongshu", XHS_KEYWORDS, lambda kw: search_xhs(page, kw)),
         )
         for platform, keywords, search in searches:
-            if selected and platform not in selected:
+            if platform in resting or (selected and platform not in selected):
                 continue
             stats = {"found": 0, "fresh": 0, "sent": 0, "outcomes": {}, "errors": [], "capped": False}
             for keyword in keywords:
@@ -1125,7 +1134,7 @@ def run(args):
             ("percent", lambda: collect_percent(page, cfg, db, state, started, args.dry_run)),
             ("genoptima", lambda: collect_genoptima(page, cfg, state, args.dry_run)),
         ):
-            if selected and name not in selected:
+            if name in resting or (selected and name not in selected):
                 continue
             try:
                 stats = collect()

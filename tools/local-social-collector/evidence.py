@@ -3,7 +3,8 @@
 Opens every link in a fresh, signed-out headless browser, so the collector's logged-in profile is never used
 or put at risk. A login or verification wall is reported as such: it is neither evidence nor a dead link.
 
-  evidence.py run [--limit 200] [--minutes 40]
+  evidence.py run [--limit 200] [--minutes 30]
+  evidence.py rush                         a topic was just opened by hand: collect and photograph now
   evidence.py try URL PLATFORM OUT.jpg     check one link by hand; sends nothing
 """
 import argparse
@@ -13,6 +14,7 @@ import json
 import random
 import re
 import ssl
+import subprocess
 import sys
 import time
 import urllib.error
@@ -29,6 +31,7 @@ SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 BJ = dt.timezone(dt.timedelta(hours=8))
 MAX_HEIGHT = 4000
 MAX_BYTES = 3_800_000
+RUSH_PLATFORMS = "weibo,tieba,bilibili,percent"  # 小红书 keeps its slower rhythm
 STOP_AFTER_WALLS = 4  # per platform and round: a site that keeps refusing is left alone
 
 GONE = re.compile(
@@ -206,20 +209,10 @@ def interleave(tasks):
     return ordered
 
 
-def run(args):
-    cfg = json.loads((ROOT / "config.json").read_text())
-    lock = open(ROOT / "evidence.lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        log("skip", reason="another evidence run is active")
-        return 0
-    status, body = request(cfg, f"/special/tasks?limit={args.limit}")
-    if status != 200:
-        log("tasks_failed", http=status, error=body.get("error"))
-        return 1
-    tasks = interleave(body["tasks"])
-    deadline = time.time() + args.minutes * 60
+def check_all(cfg, tasks, minutes):
+    """Opens every link, photographs what needs a picture and reports each result."""
+    tasks = interleave(tasks)
+    deadline = time.time() + minutes * 60
     counts, walls, unsent, shots, texts = {}, {}, 0, 0, 0
     with sync_playwright() as playwright:
         browser = Browser(playwright)
@@ -250,10 +243,53 @@ def run(args):
                 log("link", state=state, platform=platform, url=task["url"][:120], note=note[:60])
             time.sleep(random.uniform(1.5, 3.5))
         browser.browser.close()
+    return counts, shots, texts, unsent
+
+
+def run(args):
+    cfg = json.loads((ROOT / "config.json").read_text())
+    lock = open(ROOT / "evidence.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log("skip", reason="another evidence run is active")
+        return 0
+    status, body = request(cfg, f"/special/tasks?limit={args.limit}")
+    if status != 200:
+        log("tasks_failed", http=status, error=body.get("error"))
+        return 1
+    counts, shots, texts, unsent = check_all(cfg, body["tasks"], args.minutes)
     done = sum(counts.values())
     request(cfg, "/report", {"Content-Type": "application/json"}, json.dumps({"platforms": {"special": {
         "discovered": done, **({"error": f"取证结果上传失败 {unsent} 条"} if unsent else {})}}}).encode())
-    log("done", tasks=len(tasks), checked=done, shots=shots, texts=texts, unsent=unsent, **counts)
+    log("done", tasks=len(body["tasks"]), checked=done, shots=shots, texts=texts, unsent=unsent, **counts)
+    return 0
+
+
+def round_near(minute):
+    """The scheduled collection (:05) is about to start or still running: it brings the same posts, and two cannot run at once."""
+    return minute >= 57 or minute < 13
+
+
+def rush(args):
+    """A topic just opened by hand: collect and photograph now instead of at the next round. Looks every minute, usually for nothing."""
+    cfg = json.loads((ROOT / "config.json").read_text())
+    status, body = request(cfg, "/special/rush")
+    if status != 200 or not (body.get("start") or body.get("tasks")):
+        return 0 if status == 200 else 1
+    status, work = request(cfg, "/special/rush", {"Content-Type": "application/json"}, b"{}")
+    if status != 200:
+        log("rush_failed", http=status, error=work.get("error"))
+        return 1
+    # Beside the pictures, in its own browser.
+    collector = subprocess.Popen([sys.executable, str(ROOT / "collector.py"), "run", "--platforms", RUSH_PLATFORMS],
+                                 stdout=subprocess.DEVNULL) if work.get("start") and not round_near(dt.datetime.now(BJ).minute) else None
+    if work["tasks"]:
+        counts, shots, texts, unsent = check_all(cfg, work["tasks"], args.minutes)
+        request(cfg, "/special/rush", {"Content-Type": "application/json"}, b'{"done": true}')
+        log("rush", tasks=len(work["tasks"]), shots=shots, texts=texts, unsent=unsent, **counts)
+    if collector:
+        log("rush_collected", code=collector.wait())
     return 0
 
 
@@ -271,8 +307,11 @@ def main():
     sub = parser.add_subparsers(required=True)
     runner = sub.add_parser("run")
     runner.add_argument("--limit", type=int, default=200)
-    runner.add_argument("--minutes", type=float, default=40)
+    runner.add_argument("--minutes", type=float, default=30)
     runner.set_defaults(func=run)
+    hurry = sub.add_parser("rush")
+    hurry.add_argument("--minutes", type=float, default=30)
+    hurry.set_defaults(func=rush)
     one = sub.add_parser("try")
     one.add_argument("url")
     one.add_argument("platform")
