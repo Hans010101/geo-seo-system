@@ -258,6 +258,12 @@ def test_industry_telegram_parsing():
     ]
 
 
+def test_slow_platforms_rest_between_rounds():
+    at = lambda hour: int(dt.datetime(2027, 1, 1, hour, 5, tzinfo=c.BJ).timestamp() * 1000)
+    assert c.due_later(at(9)) == () and c.due_later(at(3)) == ()
+    assert set(c.due_later(at(10))) == set(c.due_later(at(23))) == {"xiaohongshu", "genoptima"}
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

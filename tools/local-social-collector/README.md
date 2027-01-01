@@ -6,7 +6,7 @@
 
 - 运行目录：`~/Library/Application Support/TronGeo/local-social-collector/`
   （`config.json` 放 endpoint 与 token，权限 600；`chrome-profile/` 是登录态；`runs.jsonl` 是运行记录）
-- 计划任务：launchd `com.trongeo.local-social-collector`，新加坡/北京时间 9、11、13、15、17、19、21、3 点的 :05（白天每 2 小时，夜间只在 21、3、9 点）；Mac 睡眠时错过的会在唤醒后补跑一次。
+- 计划任务：launchd `com.trongeo.local-social-collector`，新加坡/北京时间 7–23 点每小时、夜间 1、3、5 点的 :05；小红书和智推时代仍只在 3 点和 9–21 点的单数点采；Mac 睡眠时错过的会在唤醒后补跑一次。
 - B站按“最新发布”取前 2 页；小红书把默认结果和“最新”结果合并去重。搜索只给标题，所以每轮再打开最多 5 条相关新笔记补正文；遇到安全验证就停，并在 24 小时内只采标题。云端已不再采这四个平台。
 - 微博按“实时”逐页往回翻，直到接上一次成功运行的时间（最多 4 页、48 小时），夜间 6 小时的空档也不漏；每条帖子当场送入库，入库后立即出现在舆情平台。断网时未送出的帖子下一轮自动重送。
 - 每次运行向 `/report` 发心跳；云端定时任务据此判断，任一平台 48 小时没有搜到内容
@@ -53,7 +53,7 @@ ROOT="$HOME/Library/Application Support/TronGeo/local-social-collector"
 
 ## 专项处置取证（evidence.py）
 
-- 每个采集时段的 :55 运行，最长 40 分钟；从云端领任务（`/special/tasks`），给台账新帖截图、复查旧链接，再把结果和截图传回（`/special/result`）。
+- 每个采集时段的 :30 运行，最长 30 分钟；从云端领任务（`/special/tasks`），给台账新帖截图、复查旧链接，再把结果和截图传回（`/special/result`）。
 - 用不登录的无头浏览器，不碰采集用的登录资料；日志在 `evidence.log`。
 - 判定：页面明说已删除才算失效；只有 404（或 X 显示“未找到”、头条跳回首页）要连续两次；登录墙、验证码、打不开都不算失效，也不算取证。
 - 近 7 天的帖子每天复查一次，更早的每周一次。

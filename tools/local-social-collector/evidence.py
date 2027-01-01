@@ -3,7 +3,7 @@
 Opens every link in a fresh, signed-out headless browser, so the collector's logged-in profile is never used
 or put at risk. A login or verification wall is reported as such: it is neither evidence nor a dead link.
 
-  evidence.py run [--limit 200] [--minutes 40]
+  evidence.py run [--limit 200] [--minutes 30]
   evidence.py try URL PLATFORM OUT.jpg     check one link by hand; sends nothing
 """
 import argparse
@@ -271,7 +271,7 @@ def main():
     sub = parser.add_subparsers(required=True)
     runner = sub.add_parser("run")
     runner.add_argument("--limit", type=int, default=200)
-    runner.add_argument("--minutes", type=float, default=40)
+    runner.add_argument("--minutes", type=float, default=30)
     runner.set_defaults(func=run)
     one = sub.add_parser("try")
     one.add_argument("url")
