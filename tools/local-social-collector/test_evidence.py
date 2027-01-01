@@ -90,7 +90,7 @@ def test_rush():
     finally:
         e.request, e.check_all, e.subprocess.Popen, e.rush_collection, e.Path.read_text = saved
     assert e.rush_collection(58) is None and e.rush_collection(4) is None  # the round at :05 brings it
-    assert e.rush_collection(7) == ["--platforms", "topics", "--wait"]
+    assert e.rush_collection(7) == ["--platforms", "topics,percent", "--wait"]
     assert e.rush_collection(20) == ["--platforms", e.RUSH_PLATFORMS] and "topics" in e.RUSH_PLATFORMS
 
 

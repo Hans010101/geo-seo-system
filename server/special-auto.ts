@@ -38,7 +38,8 @@ export function parseRule(raw: string | null): SpecialRule | null {
 }
 
 export function matchesRule(rule: SpecialRule, a: RuleArticle): boolean {
-  const text = `${a.title} ${(a.content ?? "").slice(0, 300)}`.toLowerCase();
+  // 百分点 posts start with their platform and account (【网页】@腾讯视频：), which is not something the author wrote.
+  const text = `${a.title} ${(a.content ?? "").slice(0, 300).replace(/^(?:【[^】]{1,12}】)?(?:@(?:腾讯|微信)[^：]{0,10}：)?/, "")}`.toLowerCase();
   if (!rule.all.every(group => group.some(word => text.includes(word)))) return false;
   if (rule.sentimentMax !== undefined && (a.sentiment === null || a.sentiment > rule.sentimentMax)) return false;
   // The catch-all skips weakly related chatter (mostly replies that only use the name as a joke).

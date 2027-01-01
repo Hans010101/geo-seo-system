@@ -278,8 +278,6 @@ def test_topic_searches():
 
     def reply(cfg, path, body):
         calls.append((path, body))
-        if path == "/special/queries":
-            return 200, {"queries": list(found)}
         if path == "/special/posts":
             return (500, {}) if "孙哥" in body["posts"][0]["text"] else (200, {"added": {"t": 2}})
         return 200, {"status": "inserted"}
@@ -290,15 +288,65 @@ def test_topic_searches():
     saved = c.post_json, c.time.sleep
     try:
         c.post_json, c.time.sleep = reply, lambda _: None
-        state = {"topicSearchedAt": {"孙哥 讨好人格": now - 7200_000, "已归档": 1}}
-        stats = c.collect_topics({}, db, state, now, search)
+        state = {"topicSearched": {"tieba": {"x": 1}, "weibo": {"孙哥 讨好人格": now - 7200_000, "已归档": 1}}}
+        stats = c.collect_topics({}, db, state, now, "weibo", list(found), search)
     finally:
         c.post_json, c.time.sleep = saved
     assert asked == [("孙割 讨好人格", now - c.TOPIC_WINDOW_MS), ("孙哥 讨好人格", now - 3 * 3600_000)]
-    assert [p["url"][-1] for p in calls[1][1]["posts"]] == ["1", "2"]
+    assert [p["url"][-1] for p in calls[0][1]["posts"]] == ["1", "2"]
     assert [b["url"][-1] for path, b in calls if path == "/ingest"] == ["1"]
     assert stats["filed"] == 2 and len(stats["errors"]) == 1
-    assert state["topicSearchedAt"] == {"孙割 讨好人格": now, "孙哥 讨好人格": now - 7200_000}
+    assert state["topicSearched"] == {"tieba": {"x": 1}, "weibo": {"孙割 讨好人格": now, "孙哥 讨好人格": now - 7200_000}}
+
+
+def test_topic_search_reads_few_notes():
+    """小红书 results are titles: a few related notes are opened for the topic's words, each once, and a security check stops it."""
+    now = 1_798_780_000_000
+    note = lambda n, title: {"url": f"https://www.xiaohongshu.com/explore/{n}", "title": title, "text": title, "publishedAt": now - 3600_000, "noteId": n, "token": "t"}
+    notes = [note("a", "孙割 语录"), note("b", "学习孙割，不做讨好人格"), note("c", "无关的笔记"), note("d", "孙割 又来"), note("e", "孙割 三"), note("f", "孙割 四")]
+    filed, opened = [], []
+    saved = c.post_json, c.time.sleep, c.deliver
+    try:
+        c.post_json, c.time.sleep, c.deliver = (lambda cfg, path, body: (filed.extend(p["url"][-1] for p in body["posts"]), (200, {"added": {}}))[1]), lambda _: None, lambda *a: None
+        state = {}
+        run = lambda at, body: c.collect_topics({}, None, state, at, "xiaohongshu", ["孙割 讨好人格"], lambda q, s: [dict(n) for n in notes], False, body)
+        run(now, lambda n, token: opened.append(n) or "学习孙割，不做讨好人格")
+        assert opened == ["a", "d", "e"] and filed == ["a", "b", "d", "e"]
+
+        def wall(n, token):
+            raise c.NeedsUser("小红书要求安全验证")
+        stats = run(now + 7200_000, wall)
+        assert stats["errors"] and state["xhsBodyPausedUntil"] > now and state["topicSearched"]["xiaohongshu"]["孙割 讨好人格"] == now
+    finally:
+        c.post_json, c.time.sleep, c.deliver = saved
+
+
+def test_topics_from_percent():
+    """Every 百分点 post with a topic's words goes to the topics, whatever its mood; the platform's label does not count as a word."""
+    now = 1_798_780_000_000
+    rules = [[["孙割", "孙宇晨"], ["微信", "腾讯"]]]
+    item = lambda n, label, text: {"url": f"https://www.douyin.com/share/video/{n}", "title": text, "content": text, "platform": label, "pubTime": str(now - 1000)}
+    windows, sent = [], []
+    saved = c.percent_query, c.post_json
+    try:
+        def query(page, base, start, end, sensitive, offset=0, limit=500):
+            windows.append((start, end, sensitive))
+            return {"monitorLists": [item(1, "抖音", "孙宇晨说微信长不了"), item(2, "微信", "孙宇晨的新年计划"), item(3, "抖音", "微信更新了新功能"),
+                                     {**item(4, "网页", "孙宇晨上太空了"), "author": "腾讯视频"}]} if end == now else {}
+        c.percent_query = query
+        c.post_json = lambda cfg, path, body: (sent.extend(body["posts"]), (200, {"added": {"t": 1}}))[1]
+        state = {}
+        assert c.topics_from_percent({}, None, {}, state, now, rules, False) == {"topicSeen": 4, "topicHits": 1, "filed": 1}
+        assert [(p["url"][-1], p["platform"], p["channel"]) for p in sent] == [("1", "douyin", "percent")]
+        assert len(windows) == 7 and not any(w[2] for w in windows) and windows[-1][0] == now - c.TOPIC_WINDOW_MS
+        windows.clear()
+        c.topics_from_percent({}, None, {}, state, now + 3600_000, rules, False)
+        assert [w[:2] for w in windows] == [(now - 3600_000, now + 3600_000)]
+        windows.clear()
+        c.topics_from_percent({}, None, {}, state, now + 3600_000, rules + [[["btw"]]], False)
+        assert len(windows) == 7  # a new topic looks back again
+    finally:
+        c.percent_query, c.post_json = saved
 
 
 if __name__ == "__main__":

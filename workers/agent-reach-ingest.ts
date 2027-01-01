@@ -15,7 +15,7 @@ import { listSpecialTasks, parseSpecialResult, saveSpecialResult, SHOT_NAME, sho
 import { ledgerEntries, ledgerTopics, parseDriveLinks, saveDriveLinks } from "../server/special-ledger";
 import { ACCOUNTS_KEY, claimComplaints, complaintQueue, parseAccounts, parseComplaintResult, saveComplaintResult, savePostText } from "../server/special-complaints";
 import { rushWork, startMessages } from "../server/special-rush";
-import { fileTopicPosts, intakePost, listTopicQueries, namesSubject, type IntakePost } from "../server/special-intake";
+import { fileTopicPosts, intakePost, listTopicQueries, listTopicRules, namesSubject, type IntakePost } from "../server/special-intake";
 import { withD1Retry } from "./d1-retry";
 
 type IngestEnv = Omit<AgentReachEnv, "AI"> & {
@@ -118,7 +118,7 @@ function checkPostBody(p: Record<string, unknown>, minText: number, now: number)
   return { title: p.title.trim(), text: p.text.trim(), publishedAt: p.publishedAt };
 }
 
-/** 微博 posts from a topic search. Same checks as /ingest, but older posts count too: a topic looks back 7 days. */
+/** Posts from a topic search (微博, 贴吧, B站, 小红书) or picked out of 百分点 with a topic's words. Same checks as /ingest, but older posts count too: a topic looks back 7 days. */
 export function parseTopicPosts(value: unknown, now = Date.now()): IntakePost[] {
   const posts = (value as { posts?: unknown } | null)?.posts;
   if (!Array.isArray(posts) || posts.length === 0 || posts.length > 50) throw new Error("Expected 1-50 posts");
@@ -126,7 +126,7 @@ export function parseTopicPosts(value: unknown, now = Date.now()): IntakePost[] 
     // One malformed post must not hold back the others of its search.
     try {
       const post = parsePost(raw, Math.min(now, Number((raw as { publishedAt?: unknown } | null)?.publishedAt) || now));
-      return post.sourcePlatform === "weibo" ? [intakePost(post, post.title, post.contentSnippet ?? "", Number(post.publishedAt))] : [];
+      return LOCAL_BROWSER.has(post.sourcePlatform) || post.sourceName === "percent" ? [intakePost(post, post.title, post.contentSnippet ?? "", Number(post.publishedAt))] : [];
     } catch { return []; }
   });
 }
@@ -292,7 +292,8 @@ export default {
       return Response.json(work ?? { ok: true });
     }
     if (path === "/special/queries" && request.method === "GET") {
-      return Response.json({ queries: await listTopicQueries(env.HYPERDRIVE as unknown as SpecialD1) });
+      const client = env.HYPERDRIVE as unknown as SpecialD1;
+      return Response.json({ queries: await listTopicQueries(client), rules: await listTopicRules(client) });
     }
     if (path === "/special/posts" && request.method === "POST") {
       // Found by searching a topic's own words: goes straight into the topics whose words it contains.
