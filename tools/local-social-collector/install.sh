@@ -34,6 +34,12 @@ EVIDENCE_PLIST="$HOME/Library/LaunchAgents/$EVIDENCE_LABEL.plist"
 sed "s#__ROOT__#$ROOT#g" "$HERE/$EVIDENCE_LABEL.plist" > "$EVIDENCE_PLIST"
 launchctl bootout "gui/$(id -u)/$EVIDENCE_LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$EVIDENCE_PLIST"
+# 专项处置加急 (a topic opened by hand starts within a minute).
+RUSH_LABEL="com.trongeo.special-rush"
+RUSH_PLIST="$HOME/Library/LaunchAgents/$RUSH_LABEL.plist"
+sed "s#__ROOT__#$ROOT#g" "$HERE/$RUSH_LABEL.plist" > "$RUSH_PLIST"
+launchctl bootout "gui/$(id -u)/$RUSH_LABEL" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$RUSH_PLIST"
 # 专项处置投诉 (own signed-in profile, no window; submits only posts with a quoted violation).
 COMPLAINT_LABEL="com.trongeo.special-complaint"
 COMPLAINT_PLIST="$HOME/Library/LaunchAgents/$COMPLAINT_LABEL.plist"
@@ -46,7 +52,7 @@ DRIVE_PLIST="$HOME/Library/LaunchAgents/$DRIVE_LABEL.plist"
 sed "s#__ROOT__#$ROOT#g" "$HERE/$DRIVE_LABEL.plist" > "$DRIVE_PLIST"
 launchctl bootout "gui/$(id -u)/$DRIVE_LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$DRIVE_PLIST"
-echo "已安装：浏览器采集在新加坡时间 7–23 点每小时及 1、3、5 点的 :05 运行；行业动态 agent 每 15 分钟运行；专项取证在各轮 :30 运行；专项投诉每分钟看一次队列；台账每小时 :40 同步到 Google Drive。首次请执行："
+echo "已安装：浏览器采集在新加坡时间 7–23 点每小时及 1、3、5 点的 :05 运行；行业动态 agent 每 15 分钟运行；专项取证在各轮 :30 运行，手动立项的 1 分钟内开始；专项投诉每分钟看一次队列；台账每小时 :40 同步到 Google Drive。首次请执行："
 echo "  \"$ROOT/venv/bin/python\" \"$ROOT/collector.py\" login weibo"
 echo "  \"$ROOT/venv/bin/python\" \"$ROOT/collector.py\" login xiaohongshu"
 echo "  \"$ROOT/venv/bin/python\" \"$ROOT/collector.py\" login percent"

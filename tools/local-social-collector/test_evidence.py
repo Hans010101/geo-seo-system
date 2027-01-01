@@ -60,6 +60,38 @@ def test_interleave():
     assert "".join(t["platform"] for t in e.interleave(tasks)) == "XWTXWX"
 
 
+def test_rush():
+    """Nothing to do: one look and out. Work: taken once, photographed, reported; no collection beside a scheduled round."""
+    saved = e.request, e.check_all, e.subprocess.Popen, e.round_near, e.Path.read_text
+    calls, started, near = [], [], False
+    answers = {"GET": {"start": False, "tasks": 0}, "POST": {"start": True, "tasks": [{"url": "u", "platform": "X", "shot": True}]}}
+
+    def request(cfg, path, headers=None, body=None):
+        calls.append((path, body))
+        return 200, answers["GET" if body is None else "POST"]
+
+    class Child:
+        def __init__(self, command, **_):
+            started.append(command[2:])
+
+        def wait(self):
+            return 0
+    args = type("Args", (), {"minutes": 1})
+    try:
+        e.request, e.check_all, e.subprocess.Popen = request, lambda cfg, tasks, minutes: ({"ok": 1}, 1, 0, 0), Child
+        e.round_near = lambda minute: near
+        e.Path.read_text = lambda self, *a, **k: "{}"
+        assert e.rush(args) == 0 and len(calls) == 1 and not started
+        answers["GET"] = {"start": True, "tasks": 1}
+        assert e.rush(args) == 0
+        assert [b for _, b in calls[1:]] == [None, b"{}", b'{"done": true}'] and started == [["run", "--platforms", e.RUSH_PLATFORMS]]
+        near = True
+        assert e.rush(args) == 0 and len(started) == 1
+    finally:
+        e.request, e.check_all, e.subprocess.Popen, e.round_near, e.Path.read_text = saved
+    assert e.round_near(5) and e.round_near(58) and not e.round_near(20)
+
+
 if __name__ == "__main__":
     for name, check in list(globals().items()):
         if name.startswith("test_"):

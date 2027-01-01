@@ -14,12 +14,13 @@ import { storeIndustryItems, type D1Like as IndustryD1 } from "../server/industr
 import { listSpecialTasks, parseSpecialResult, saveSpecialResult, SHOT_NAME, shotFile, type SpecialD1 } from "../server/special-auto";
 import { ledgerEntries, ledgerTopics, parseDriveLinks, saveDriveLinks } from "../server/special-ledger";
 import { ACCOUNTS_KEY, claimComplaints, complaintQueue, parseAccounts, parseComplaintResult, saveComplaintResult, savePostText } from "../server/special-complaints";
+import { rushWork, startMessages } from "../server/special-rush";
 import { withD1Retry } from "./d1-retry";
 
 type IngestEnv = Omit<AgentReachEnv, "AI"> & {
   INGEST_TOKEN: string; AI: WorkersAiBinding;
   /** Producer on the cron worker's queue: new 行业动态 items trigger a triage right away. */
-  MONITOR_QUEUE?: { send(body: unknown): Promise<void> };
+  MONITOR_QUEUE?: { send(body: unknown, options?: { delaySeconds?: number }): Promise<void> };
   /** 专项处置取证截图。 */
   EVIDENCE?: { get(key: string): Promise<{ body: ReadableStream } | null>; put(key: string, value: ReadableStream | null, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown> };
 };
@@ -259,6 +260,22 @@ export default {
     if (path === "/special/tasks" && request.method === "GET") {
       const limit = Math.min(250, Math.max(1, Number(new URL(request.url).searchParams.get("limit")) || 40));
       return Response.json({ tasks: await listSpecialTasks(env.HYPERDRIVE as unknown as SpecialD1, limit) });
+    }
+    if (path === "/special/rush" && (request.method === "GET" || request.method === "POST")) {
+      // A topic opened by hand: the Mac looks every minute, takes the work with a POST, and says when its pictures are in.
+      const client = env.HYPERDRIVE as unknown as SpecialD1;
+      if (request.method === "GET") {
+        const work = await rushWork(client, false);
+        return Response.json({ start: work.start, tasks: work.tasks.length });
+      }
+      const body = (await readJson(request, 1_000).catch(() => ({}))) as { done?: unknown };
+      const work = body.done === true ? null : await rushWork(client, true);
+      const messages = work ? (work.start ? startMessages() : []) : [{ body: { kind: "special_collect", scheduledTime: Date.now() } }];
+      for (const m of messages) {
+        try { await env.MONITOR_QUEUE?.send(m.body, "delaySeconds" in m ? { delaySeconds: m.delaySeconds } : undefined); }
+        catch (e) { console.log(JSON.stringify({ event: "special.rush_trigger_failed", error: String((e as Error).message).slice(0, 120) })); }
+      }
+      return Response.json(work ?? { ok: true });
     }
     if (path === "/special/ledger" && request.method === "GET") {
       // The Mac copies the ledger and its screenshots to Google Drive.

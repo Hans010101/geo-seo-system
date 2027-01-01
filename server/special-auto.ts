@@ -263,9 +263,10 @@ const TEXT_PLATFORMS = "'微博', '头条'";
 const MAX_TEXT_TRIES = 3;
 
 /** New posts to photograph first, then the links that have waited longest for a check (still without a picture: try again). */
-export async function listSpecialTasks(client: SpecialD1, limit: number, now = Date.now()): Promise<SpecialTask[]> {
+export async function listSpecialTasks(client: SpecialD1, limit: number, now = Date.now(), /** Only what these topics still miss, no re-checks. */ rush?: string[]): Promise<SpecialTask[]> {
+  const within = rush ? ` AND t.slug IN (${rush.map(s => `'${s.replace(/[^\w-]/g, "")}'`).join(", ")})` : "";
   const base = `FROM specialEntries e JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
-    WHERE e.url IS NOT NULL AND e.url != '' AND e.linkStatus = 'valid'`;
+    WHERE e.url IS NOT NULL AND e.url != '' AND e.linkStatus = 'valid'${within}`;
   const shots = await client.prepare(`SELECT e.url, MIN(e.platform) platform ${base} AND e.evidenced = 0 AND COALESCE(e.shotTries, 0) < ?
       AND COALESCE(e.checkedAt, 0) < ? GROUP BY e.url ORDER BY MAX(COALESCE(e.publishedAt, 0)) DESC LIMIT ?`)
     .bind(MAX_SHOT_TRIES, now - 3_600_000, limit).all<{ url: string; platform: string }>();
@@ -281,7 +282,7 @@ export async function listSpecialTasks(client: SpecialD1, limit: number, now = D
   const tasks: SpecialTask[] = shots.results.map(r => ({ url: r.url, platform: r.platform, shot: true, ...(wanted.has(r.url) ? { text: true } : {}) }));
   const listed = new Set(tasks.map(t => t.url));
   for (const p of unread) if (tasks.length < limit && !listed.has(p.url)) tasks.push({ url: p.url, platform: p.platform, shot: !p.evidenced, text: true });
-  if (tasks.length < limit) {
+  if (!rush && tasks.length < limit) {
     const checks = await client.prepare(`SELECT e.url, MIN(e.platform) platform, MAX(e.evidenced) evidenced ${base} AND (e.evidenced = 1 OR COALESCE(e.shotTries, 0) >= ?)
         AND COALESCE(e.checkedAt, 0) < CASE WHEN e.publishedAt >= ? THEN ? ELSE ? END
         GROUP BY e.url ORDER BY MIN(COALESCE(e.checkedAt, 0)), MAX(COALESCE(e.publishedAt, 0)) DESC LIMIT ?`)

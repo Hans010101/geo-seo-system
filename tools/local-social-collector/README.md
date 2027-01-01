@@ -54,6 +54,7 @@ ROOT="$HOME/Library/Application Support/TronGeo/local-social-collector"
 ## 专项处置取证（evidence.py）
 
 - 每个采集时段的 :30 运行，最长 30 分钟；从云端领任务（`/special/tasks`），给台账新帖截图、复查旧链接，再把结果和截图传回（`/special/result`）。
+- 手动立项、恢复立项或改关键词后不等定时：`evidence.py rush`（launchd `com.trongeo.special-rush`）每分钟看一次，1 分钟内开始采集（微博、贴吧、B站、百分点，云端同时查 X）和截图，截完云端立即核对、投诉；约 20 分钟后再收录并截图一次新采到的帖子。
 - 用不登录的无头浏览器，不碰采集用的登录资料；日志在 `evidence.log`。
 - 判定：页面明说已删除才算失效；只有 404（或 X 显示“未找到”、头条跳回首页）要连续两次；登录墙、验证码、打不开都不算失效，也不算取证。
 - 近 7 天的帖子每天复查一次，更早的每周一次。

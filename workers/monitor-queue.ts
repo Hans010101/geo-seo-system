@@ -202,6 +202,8 @@ type BootstrapTask = {
   forceChineseSocial?: boolean;
   forceBinance?: boolean;
   forceGate?: boolean;
+  /** Started by hand from 专项处置, between two rounds: no extra 币安广场 query. */
+  rush?: boolean;
 };
 
 type DiscoveryTask = {
@@ -485,7 +487,7 @@ function binanceEnabled(env: QueueEnv): boolean {
 }
 
 function binanceDue(cycle: BootstrapTask, env: QueueEnv): boolean {
-  if (cycle.profile !== "monitor_primary_social" || !binanceEnabled(env)) return false;
+  if (cycle.profile !== "monitor_primary_social" || cycle.rush || !binanceEnabled(env)) return false;
   if (cycle.forceBinance) return true;
   const interval = Math.max(2, positiveInt(env.CLOUDFLARE_BINANCE_INTERVAL_HOURS, 6));
   return shanghaiParts(cycle.scheduledTime).hour % interval === 3 % interval;
