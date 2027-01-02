@@ -763,7 +763,8 @@ def same_post(url):
     query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
     if query.get("sn"):
         return "sn:" + query["sn"][0]
-    found = re.findall(r"[0-9a-f]{24}|\d{9,}", urllib.parse.unquote(url))
+    plain = urllib.parse.unquote(url)
+    found = re.findall(r"export/([\w-]{20,})", plain) or re.findall(r"[0-9a-f]{24}|\d{9,}", plain)  # 视频号, then the others
     return found[-1] if found else re.sub(r"^https?://(www\.)?", "", url).split("#")[0].rstrip("/")
 
 

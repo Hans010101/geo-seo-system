@@ -400,6 +400,8 @@ def test_records_from_percent():
     assert c.same_post("https://mp.weixin.qq.com/s?__biz=a%3D%3D&idx=1&mid=22&sn=abc") == c.same_post("http://mp.weixin.qq.com/s?__biz=a==&mid=22&idx=1&sn=abc&scene=1")
     assert c.same_post("https://xiaohongshu.com/explore/6b34f6ff000000000202d75f") == "6b34f6ff000000000202d75f"
     assert c.same_post("https://haokan.baidu.com/v?vid=5065830290599549408") != c.same_post("https://haokan.baidu.com/v?vid=5065830290599549409")
+    assert c.same_post("https://channels.weixin.qq.com/web/pages/feed?feedID=export/UzFfBgAAxJaoSBplI0LKkszT4DCL_Q") == c.same_post(
+        "https://channels.weixin.qq.com/mobile/commonFinderJsApi.html?api=openFinderView&extInfo=%7B%22feedID%22%3A+%22export%2FUzFfBgAAxJaoSBplI0LKkszT4DCL_Q%22%7D")
     assert c.longest_run("@某人: 孙宇晨，曾颖的七年账") == "曾颖的七年账"
     post = lambda n, platform="微信公众号", author=None: {"url": f"https://mp.weixin.qq.com/s?__biz=a&mid=1&sn={n}", "title": "孙宇晨的事", "author": author, "platform": platform, "publishedAt": now}
     record = lambda n: {"url": f"http://mp.weixin.qq.com/s?__biz=a&sn={n}&mid=1", "docId": n, "pubTime": str(now), "nodeId": 1}
