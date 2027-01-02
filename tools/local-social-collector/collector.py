@@ -626,7 +626,8 @@ def percent_posts(items):
             text += f"\n//转发：{forward}"
         posts.append({
             "url": url, "title": title or f"{author} 的内容", "text": text,
-            "publishedAt": int(item["pubTime"]), "platform": percent_platform(item), "label": label or "其他",
+            "publishedAt": int(item["pubTime"]),
+            "storedAt": int(item["createTime"] if str(item.get("createTime") or "").isdigit() else item["pubTime"]), "platform": percent_platform(item), "label": label or "其他",
             "metrics": metrics_of(
                 authorName=author, authorFollowers=item.get("fansCount"), authorVerified=percent_verified(item.get("verified")),
                 likeCount=item.get("likeCount"), commentCount=item.get("replyCount"), shareCount=item.get("repostCount"),
@@ -708,9 +709,10 @@ def bj_day_start(ms):
 def collect_percent(page, cfg, db, state, started, dry_run, rules=()):
     stats = {"found": 0, "fresh": 0, "sent": 0, "outcomes": {}, "errors": [], "capped": False}
     base = percent_session(page)
-    # Overlap the previous run by an hour; the ingest worker only takes the last 48h.
-    since = max(started - WINDOW_MS + 3600_000, int(state.get("percentSuccessAt") or 0) - 3600_000)
-    posts = percent_posts(percent_list(page, base, since, started))
+    # 百分点 stores a quarter of its posts hours after they were published, so what is new goes by the time it stored them
+    # (overlapping the previous run by an hour). The ingest worker only takes posts of the last 48h.
+    since = int(state.get("percentSuccessAt") or 0) - 3600_000
+    posts = [p for p in percent_posts(percent_list(page, base, started - WINDOW_MS + 3600_000, started)) if p["storedAt"] >= since]
     stats["found"] = stats["fresh"] = len(posts)
     if dry_run:
         stats["samples"] = [f"{p['label']} {p['title'][:30]}" for p in posts[:3]]
@@ -1157,15 +1159,15 @@ def topics_from_percent(cfg, page, base, state, started, rules, dry_run):
     """抖音, 快手, 知乎, 头条, 微信 and the others: 百分点 holds their posts already, so pick out those with a topic's words,
     sensitive or not. A new or changed topic looks back 7 days, the others go on from where they were."""
     last = state.get("percentTopics") or {}
-    starts = [(rule, max(started - TOPIC_WINDOW_MS, last.get(rule_key(rule), 0) - 3600_000)) for rule in rules]
-    since = min((at for _, at in starts), default=started)
+    starts = [(rule, last.get(rule_key(rule), 0) - 3600_000) for rule in rules]  # by storing time, as in collect_percent
+    since = started - (WINDOW_MS if all(at > 0 for _, at in starts) else TOPIC_WINDOW_MS)
     hits, seen = [], 0
     for end in range(started, since, -86400_000):  # a day at a time: one query returns at most 2,000 posts
         posts = percent_posts(percent_list(page, base, max(since, end - 86400_000), end, False))
         seen += len(posts)
         for post in posts:
             post["text"] = re.sub(r"^(?:【[^】]{1,12}】)?(?:@(?:腾讯|微信)[^：]{0,10}：)?", "", post["text"])  # the platform's own name is not the author's word
-            due = [rule for rule, at in starts if (post["publishedAt"] or started) >= at]
+            due = [rule for rule, at in starts if post["storedAt"] >= at]
             if len(post["text"].strip()) >= 8 and topic_words(due, f"{post['title']} {post['text'][:300]}"):
                 hits.append(post)
     if dry_run:

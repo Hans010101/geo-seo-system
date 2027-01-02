@@ -354,7 +354,14 @@ def test_topics_from_percent():
         assert len(windows) == 7 and not any(w[2] for w in windows) and windows[-1][0] == now - c.TOPIC_WINDOW_MS
         windows.clear()
         c.topics_from_percent({}, None, {}, state, now + 3600_000, rules, False)
-        assert [w[:2] for w in windows] == [(now - 3600_000, now + 3600_000)]
+        assert len(windows) == 2 and windows[-1][0] == now + 3600_000 - c.WINDOW_MS
+        sent.clear()
+        c.percent_query = lambda page, base, start, end, sensitive, offset=0, limit=500: {"monitorLists": [
+            {**item(7, "微信", "孙宇晨说微信长不了，迟到的"), "pubTime": str(now - 5 * 3600_000), "createTime": str(now + 1000)},
+            {**item(8, "微信", "孙宇晨说微信长不了，旧的"), "pubTime": str(now - 5 * 3600_000), "createTime": str(now - 4 * 3600_000)}]} if end == now + 3600_000 else {}
+        c.topics_from_percent({}, None, {}, state, now + 3600_000, rules, False)
+        assert [p["url"][-1] for p in sent] == ["7"]  # published hours ago, but 百分点 has only just stored it
+        c.percent_query = query
         windows.clear()
         c.topics_from_percent({}, None, {}, state, now + 3600_000, rules + [[["btw"]]], False)
         assert len(windows) == 7  # a new topic looks back again
@@ -367,6 +374,24 @@ def test_topics_from_percent():
         assert len(state["percentTopics"]) == 2
     finally:
         c.percent_query, c.post_json = saved
+
+
+def test_percent_feed_takes_late_posts():
+    """The general feed goes by the time 百分点 stored a post, not by when it was published."""
+    now = 1_798_780_000_000
+    item = lambda n, published, stored: {"url": f"https://mp.weixin.qq.com/s/{n}", "title": "孙宇晨", "content": "孙宇晨的文章", "platform": "微信",
+                                         "pubTime": str(published), "createTime": str(stored)}
+    got, windows = [], []
+    saved = c.percent_session, c.percent_list, c.deliver, c.percent_day_stats, c.post_json
+    try:
+        c.percent_session, c.percent_day_stats = lambda page: {}, lambda *a: {"sensitiveByPlatform": {}, "complete": False}
+        c.percent_list = lambda page, base, start, end, sensitive=True: (windows.append(start), [
+            item("late", now - 9 * 3600_000, now - 600_000), item("old", now - 9 * 3600_000, now - 8 * 3600_000)])[1]
+        c.deliver, c.post_json = lambda cfg, db, platform, posts, stats: got.extend(p["url"][-4:] for p in posts), lambda *a: (200, {})
+        c.collect_percent(None, {}, None, {"percentSuccessAt": now - 3600_000}, now, False)
+        assert got == ["late"] and windows[0] == now - c.WINDOW_MS + 3600_000
+    finally:
+        c.percent_session, c.percent_list, c.deliver, c.percent_day_stats, c.post_json = saved
 
 
 if __name__ == "__main__":
