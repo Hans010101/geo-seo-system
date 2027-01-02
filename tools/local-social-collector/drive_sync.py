@@ -81,7 +81,7 @@ def folder_name(base, topic):
 def shot_name(entry, file, taken):
     """日期-序号-平台-标题, as before; a later picture of the same post gets its time added."""
     day = entry["firstSeenDate"] or f"{file[:4]}-{file[4:6]}-{file[6:8]}"
-    name = f"{day}-{entry['seq']:03d}-{clean(entry['platform'])}-{clean(entry['title'], 20)}"
+    name = f"{day}-{entry['seq']:03d}-{clean(entry['platform'])}-{clean(entry['title'], 20)}{'-百分点存证' if file.endswith('-r.jpg') else ''}"
     return f"{name}.jpg" if f"{name}.jpg" not in taken else f"{name}-{file[:12]}-{file[13:17]}.jpg"
 
 

@@ -17,7 +17,7 @@ export async function ledgerTopics(client: SpecialD1): Promise<LedgerTopic[]> {
   });
 }
 
-const shotName = (url: string | null) => /^\/api\/special\/shot\/(\d{12}-[0-9a-f]{24}\.jpg)$/.exec(url ?? "")?.[1] ?? null;
+const shotName = (url: string | null) => /^\/api\/special\/shot\/(\d{12}-[0-9a-f]{24}(?:-r)?\.jpg)$/.exec(url ?? "")?.[1] ?? null;
 
 /** One topic's ledger with the latest complaint of every post. shot / receipt: files this system holds; shotUrl: older ones kept elsewhere. */
 export async function ledgerEntries(client: SpecialD1, slug: string) {

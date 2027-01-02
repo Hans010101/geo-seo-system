@@ -740,6 +740,118 @@ def collect_percent(page, cfg, db, state, started, dry_run, rules=()):
             stats["errors"].append(f"日汇总 {day} 上传失败：HTTP {status} {body.get('error', '')}")
         elif snapshot["complete"]:
             state["percentStatsFinal"] = day
+    if rules and not dry_run:
+        try:
+            stats.update(records_from_percent(cfg, page, base, state, started))
+        except Exception as error:  # what is missing is still on the list next round
+            stats["recordError"] = str(error)[:160]
+    return stats
+
+
+# ---------------------------------------------------------------- 取证补图
+# 微信公众号, 好看视频, 百度动态, 知乎 and others ask the signed-out evidence browser for a human, and that is where it stops.
+# 百分点 keeps the post's text, author, time and link on a page of its own: a picture of that is the evidence instead.
+PERCENT_DETAIL = "https://mf.percent.cn/detail?"
+PERCENT_CARD = "[class*=mf-detail-index-mfDetail]"
+RECORD_LIMIT = 80  # a round; under 2 seconds each
+RECORD_RETRY_MS = 12 * 3600_000  # not in 百分点 (yet): look again later
+XHS_RECORDS = 2  # a round: each is a search and a note opened with the signed-in account
+
+
+def same_post(url):
+    """What identifies a post in its link, however the link is written."""
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    if query.get("sn"):
+        return "sn:" + query["sn"][0]
+    found = re.findall(r"[0-9a-f]{24}|\d{9,}", urllib.parse.unquote(url))
+    return found[-1] if found else re.sub(r"^https?://(www\.)?", "", url).split("#")[0].rstrip("/")
+
+
+def longest_run(title):
+    title = re.sub(r"^@\S+?[:：]\s*", "", title or "")
+    return max(re.findall(r"\w+", title), key=len, default="")[:14]
+
+
+def percent_find(page, base, post, now):
+    """百分点's record of exactly this post, by its author or its title; never another copy with the same words."""
+    author = re.sub(r"[（(·].*$", "", post.get("author") or "").strip().lstrip("@")
+    for name, kind, text in (("标题", "title", longest_run(post["title"])), ("作者", "author", author)):
+        if not text:
+            continue
+        body = {**base, "searchScope": {"name": name, "type": kind, "text": text}}
+        found = percent_query(page, body, post["publishedAt"] - 2 * 86400_000, min(now, post["publishedAt"] + 2 * 86400_000), False, limit=100)
+        for item in found.get("monitorLists") or []:
+            if same_post(str(item.get("url") or "")) == same_post(post["url"]):
+                return item
+    return None
+
+
+def card_picture(page, selector):
+    box = page.locator(selector).first.bounding_box()
+    clip = {"x": box["x"], "y": box["y"] + page.evaluate("scrollY"), "width": box["width"], "height": min(box["height"], 4000)}
+    for quality in (82, 60, 40):
+        image = page.screenshot(full_page=True, clip=clip, type="jpeg", quality=quality)
+        if len(image) <= 3_800_000:
+            return image
+    raise RuntimeError("截图过大")
+
+
+def send_picture(cfg, url, status, image):
+    result = urllib.parse.quote(json.dumps({"url": url, "status": status, "shot": True}, ensure_ascii=False))
+    request = urllib.request.Request(cfg["endpoint"].rstrip("/") + "/special/result", data=image, method="POST", headers={
+        "Authorization": "Bearer " + cfg["token"], "Content-Type": "image/jpeg", "X-Special-Result": result, "User-Agent": "trongeo-local-collector/1"})
+    with urllib.request.urlopen(request, timeout=90, context=SSL_CONTEXT) as response:
+        return response.status
+
+
+def missing_shots(cfg):
+    status, body = post_json(cfg, "/special/missing", None)
+    if status != 200:
+        raise RuntimeError(f"缺图清单 HTTP {status}")
+    return body["posts"]
+
+
+def records_from_percent(cfg, page, base, state, started):
+    """Photographs 百分点's record of every post the sites themselves would not show. Returns the round's numbers."""
+    posts = missing_shots(cfg)
+    misses = {url: at for url, at in (state.get("recordMisses") or {}).items() if url in {p["url"] for p in posts}}
+    saved = tried = 0
+    for post in posts:
+        if tried >= RECORD_LIMIT:
+            break
+        if post["platform"] in ("X", "币安广场") or misses.get(post["url"], 0) > started - RECORD_RETRY_MS:
+            continue  # 百分点 does not hold those two
+        tried += 1
+        item = percent_find(page, base, post, started)
+        if not item:
+            misses[post["url"]] = started
+            continue
+        page.goto(PERCENT_DETAIL + urllib.parse.urlencode({
+            "docId": item["docId"], "pubTime": item["pubTime"], "nodeId": item["nodeId"], "topicName": "波场TRON", "titleSimHash": item.get("titleSimHash") or ""}),
+            wait_until="domcontentloaded", timeout=45_000)
+        page.wait_for_selector(PERCENT_CARD + " [class*=detailTitle]", timeout=15_000)
+        page.wait_for_timeout(1000)
+        saved += send_picture(cfg, post["url"], "record", card_picture(page, PERCENT_CARD)) == 200
+    state["recordMisses"] = misses
+    return {"records": saved, "recordsTried": tried, "recordsLeft": len(posts) - saved}
+
+
+def xhs_pictures(cfg, page, state, started):
+    """小红书 posts that neither the evidence browser nor 百分点 could show, opened the way the collector reads notes."""
+    misses = state.get("recordMisses") or {}
+    tried = state.setdefault("xhsShotTried", {})
+    stats = {"found": 0, "shots": 0, "errors": []}
+    todo = [p for p in missing_shots(cfg) if p["platform"] == "小红书" and p["url"] in misses and tried.get(p["url"], 0) < started - 2 * 86400_000]
+    for post in todo[:XHS_RECORDS]:
+        tried[post["url"]] = started
+        note = next((n for n in search_xhs(page, (post["title"] or "")[:20]) if n["noteId"] == same_post(post["url"]) and n["token"]), None)
+        if not note:
+            continue
+        stats["found"] += 1
+        time.sleep(random.uniform(4, 8))
+        if xhs_note_body(page, note["noteId"], note["token"]) is not None:
+            stats["shots"] += send_picture(cfg, post["url"], "ok", card_picture(page, "#noteContainer")) == 200
+    state["xhsShotTried"] = {url: at for url, at in tried.items() if at > started - 30 * 86400_000}
     return stats
 
 
@@ -1297,6 +1409,14 @@ def run(args):
             if platform in since and stats["found"] > 0 and not stats.get("offline") and not stats.get("unsent") and not args.dry_run:
                 state[f"{platform}SuccessAt"] = started
             log("platform", platform=platform, **stats)
+        if "xiaohongshu" not in resting and not selected and not args.dry_run and started >= int(state.get("xhsBodyPausedUntil") or 0):
+            try:
+                log("platform", platform="xhs_pictures", **xhs_pictures(cfg, page, state, started))
+            except NeedsUser as reason:
+                state["xhsBodyPausedUntil"] = started + XHS_BODY_PAUSE_MS
+                log("platform", platform="xhs_pictures", errors=[str(reason)])
+            except Exception as error:
+                log("platform", platform="xhs_pictures", errors=[f"{type(error).__name__}: {str(error)[:160]}"])
         for name, collect in (
             ("percent", lambda: collect_percent(page, cfg, db, state, started, args.dry_run, rules)),
             ("genoptima", lambda: collect_genoptima(page, cfg, state, args.dry_run)),

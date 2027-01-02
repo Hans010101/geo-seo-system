@@ -151,3 +151,32 @@ export async function searchTopicsOnX(client: SpecialD1, now = Date.now(), searc
   } catch (e) { stats.error = String((e as Error)?.message || e).slice(0, 160); }
   return stats;
 }
+
+const wordsOf = (text: string) => text.replace(/@\w+|https?:\/\/\S+|[^\p{L}\p{N}]/gu, "").toLowerCase();
+
+/** X posts that were put in the ledger without a link cannot be photographed: looks the link up once by account, day and wording. */
+export async function findXLinks(client: SpecialD1, now = Date.now(), search = searchX, limit = 5): Promise<number> {
+  const rows = (await client.prepare(`SELECT e.topicSlug, e.seq, e.title, e.author, e.publishedAt FROM specialEntries e
+      JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
+      WHERE e.platform = 'X' AND COALESCE(e.url, '') = '' AND e.linkStatus = 'valid' AND e.evidenced = 0 AND COALESCE(e.shotTries, 0) = 0 AND e.publishedAt > 0
+      LIMIT ?`).bind(limit).all<{ topicSlug: string; seq: number; title: string; author: string | null; publishedAt: number }>()).results;
+  let found = 0;
+  for (const r of rows) {
+    const { x } = await readBudget();
+    if (x.used >= x.limit) break;
+    const handle = /@(\w{2,15})/.exec(`${r.author ?? ""} ${r.title}`)?.[1] ?? /^\w{2,15}$/.exec(r.author ?? "")?.[0];
+    const words = wordsOf(r.title).replace(handle ? handle.toLowerCase() : "", "").slice(0, 12);
+    let url: string | undefined;
+    if (handle && words.length >= 6) {
+      const { posts, pulled } = await search(`from:${handle} until_time:${Math.floor((r.publishedAt + 36 * 3_600_000) / 1000)}`, r.publishedAt - 36 * 3_600_000, 2);
+      await addQueuedXUsage(pulled);
+      url = posts.find(p => wordsOf(`${p.title} ${p.fullContent ?? ""}`).includes(words))?.url;
+    }
+    const taken = url ? await client.prepare("SELECT 1 FROM specialEntries WHERE topicSlug = ? AND url = ?").bind(r.topicSlug, url).first() : null;
+    const set = url && !taken;
+    await client.prepare(`UPDATE specialEntries SET ${set ? "url = ?" : "shotTries = COALESCE(?, 1)"}, updatedAt = ? WHERE topicSlug = ? AND seq = ?`)
+      .bind(set ? url : null, now, r.topicSlug, r.seq).run();
+    if (set) found++;
+  }
+  return found;
+}

@@ -11,7 +11,7 @@ import {
   establishTopic, matchesRule, parseRule, parseRuleText, previewRule, ruleText, runSpecialRound, setTopicStatus, updateTopicWords, type RuleArticle, type SpecialD1, postKey,
 } from "./special-auto";
 
-import { searchTopicsOnX } from "./special-intake";
+import { findXLinks, searchTopicsOnX } from "./special-intake";
 import { markRush } from "./special-rush";
 import { findNewEvents, NEW_EVENTS_KEY, parseNewEvents, type BriefEventRef } from "./special-events";
 
@@ -38,12 +38,13 @@ async function touchRound(now: number) {
 export async function runScheduledSpecialRound(now = Date.now()) {
   const client = await d1();
   const x = await searchTopicsOnX(client, now);
+  const xLinks = await findXLinks(client, now).catch(error => String((error as Error).message).slice(0, 160));
   const result = await runSpecialRound(client, now);
   await touchRound(now);
   const complaints = await reviewNewPosts(client, await modelReviewer(), 96, now)
     .catch(error => ({ error: String((error as Error).message).slice(0, 200) }));
   const events = await refreshNewEvents(client, now).catch(error => ({ error: String((error as Error).message).slice(0, 200) }));
-  return { ...result, x, complaints, events };
+  return { ...result, x, xLinks, complaints, events };
 }
 
 /** 事件追踪 between two 早晚报: numbers of the known new events, and whatever turned up since. */

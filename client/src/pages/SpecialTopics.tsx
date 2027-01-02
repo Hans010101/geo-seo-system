@@ -452,7 +452,7 @@ function TopicView({ topic, onEdit, canEdit }: { topic: Topic; onEdit?: () => vo
                   <span className={progress(e).tone} title={e.complaint?.error ?? undefined}>{progress(e).label}</span>
                 </td>
                 <td className="py-2.5 pr-3 align-top whitespace-nowrap">
-                  {e.evidenced && e.screenshotUrl ? <a href={e.screenshotUrl} target="_blank" rel="noreferrer" className="hover:text-primary">已截图</a>
+                  {e.evidenced && e.screenshotUrl ? <a href={e.screenshotUrl} target="_blank" rel="noreferrer" className="hover:text-primary">{e.screenshotUrl.endsWith("-r.jpg") ? "百分点存证" : "已截图"}</a>
                     : e.evidenced ? "已截图" : <span className="text-muted-foreground">未截图</span>}
                 </td>
                 <td className="py-2.5 align-top whitespace-nowrap">

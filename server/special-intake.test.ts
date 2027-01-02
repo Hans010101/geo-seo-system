@@ -7,7 +7,7 @@ const h = vi.hoisted(() => ({ client: null as unknown }));
 const budget = vi.hoisted(() => ({ used: 0, limit: 1000 }));
 vi.mock("./db", () => ({ getDb: async () => (h.client ? { $client: h.client } : null) }));
 vi.mock("./monitor/budget", async original => ({ ...(await original<object>()), readBudget: async () => ({ x: budget }), addQueuedXUsage: async (n: number) => { budget.used += n; } }));
-import { filePassedOver, fileTopicPosts, intakePost, listTopicQueries, listTopicRules, namesSubject, searchTopicsOnX, topicQueries, topicXQuery } from "./special-intake";
+import { filePassedOver, fileTopicPosts, findXLinks, intakePost, listTopicQueries, listTopicRules, namesSubject, searchTopicsOnX, topicQueries, topicXQuery } from "./special-intake";
 import { parseTopicPosts } from "../workers/agent-reach-ingest";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
@@ -165,4 +165,27 @@ describe("searching X with the topics' words", () => {
     expect(await searchTopicsOnX(client, NOW + 2 * HOUR, search0 as never)).toMatchObject({ searches: 0, error: "X 本月采集额度已用完" });
   });
 });
+
+describe("X posts without a link", () => {
+  it("finds the link by account and wording, and gives up after one look", async () => {
+    budget.used = 0;
+    const { db, client } = makeDb();
+    const add = db.prepare("INSERT INTO specialEntries (topicSlug, seq, title, platform, publishedAt, updatedAt) VALUES ('zeng', ?, ?, 'X', ?, 1)");
+    add.run(1, "@colin199: @zengying1107 那你当孙割是煞笔，曾颖想上去捞好处？", NOW - HOUR);
+    add.run(2, "@nobody_x: 曾颖说的这一条已经找不到了", NOW - HOUR);
+    const asked: string[] = [];
+    const search = async (query: string) => {
+      asked.push(query);
+      return { posts: [{ url: "https://x.com/colin199/status/1", title: "别的", fullContent: "别的帖子" },
+        { url: "https://x.com/colin199/status/2", title: "", fullContent: "@zengying1107 那你当孙割是煞笔，曾颖想上去捞好处？孙找" }], pulled: 2 };
+    };
+    expect(await findXLinks(client, NOW, search as never)).toBe(1);
+    expect(asked[0]).toMatch(/^from:colin199 until_time:\d+$/);
+    expect(db.prepare("SELECT seq, url, COALESCE(shotTries, 0) tries FROM specialEntries ORDER BY seq").all().map((r: object) => ({ ...r }))).toEqual([
+      { seq: 1, url: "https://x.com/colin199/status/2", tries: 0 }, { seq: 2, url: null, tries: 1 }]);
+    await findXLinks(client, NOW, search as never);
+    expect(asked).toHaveLength(2);
+  });
+});
+
 const search0 = async () => { throw new Error("must not be called"); };
