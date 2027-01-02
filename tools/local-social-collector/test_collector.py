@@ -394,6 +394,65 @@ def test_percent_feed_takes_late_posts():
         c.percent_session, c.percent_list, c.deliver, c.percent_day_stats, c.post_json = saved
 
 
+def test_records_from_percent():
+    """百分点's record is photographed only for exactly the same post; a post it lacks is looked up again hours later."""
+    now = 1_798_780_000_000
+    assert c.same_post("https://mp.weixin.qq.com/s?__biz=a%3D%3D&idx=1&mid=22&sn=abc") == c.same_post("http://mp.weixin.qq.com/s?__biz=a==&mid=22&idx=1&sn=abc&scene=1")
+    assert c.same_post("https://xiaohongshu.com/explore/6b34f6ff000000000202d75f") == "6b34f6ff000000000202d75f"
+    assert c.same_post("https://haokan.baidu.com/v?vid=5065830290599549408") != c.same_post("https://haokan.baidu.com/v?vid=5065830290599549409")
+    assert c.same_post("https://channels.weixin.qq.com/web/pages/feed?feedID=export/UzFfBgAAxJaoSBplI0LKkszT4DCL_Q") == c.same_post(
+        "https://channels.weixin.qq.com/mobile/commonFinderJsApi.html?api=openFinderView&extInfo=%7B%22feedID%22%3A+%22export%2FUzFfBgAAxJaoSBplI0LKkszT4DCL_Q%22%7D")
+    assert c.longest_run("@某人: 孙宇晨，曾颖的七年账") == "曾颖的七年账"
+    post = lambda n, platform="微信公众号", author=None: {"url": f"https://mp.weixin.qq.com/s?__biz=a&mid=1&sn={n}", "title": "孙宇晨的事", "author": author, "platform": platform, "publishedAt": now}
+    record = lambda n: {"url": f"http://mp.weixin.qq.com/s?__biz=a&sn={n}&mid=1", "docId": n, "pubTime": str(now), "nodeId": 1}
+
+    class Page:
+        opened = []
+        def goto(self, url, **_): self.opened.append(url)
+        def wait_for_selector(self, *_, **__): pass
+        def wait_for_timeout(self, _): pass
+    asked, sent = [], []
+    saved = c.missing_shots, c.percent_query, c.card_picture, c.send_picture
+    try:
+        c.missing_shots = lambda cfg: [post("x1"), post("x2", author="张三（粉丝3万）"), post("x3"), post("x4", "X")]
+
+        def query(page, body, start, end, sensitive, offset=0, limit=500):
+            scope = body["searchScope"]
+            asked.append((scope["type"], scope["text"]))
+            return {"monitorLists": [record("x1"), record("copy")] if scope["type"] == "title" else [record("x2")]}
+        c.percent_query, c.card_picture = query, lambda page, selector: b"jpeg"
+        c.send_picture = lambda cfg, url, status, image: sent.append((url[-2:], status)) or 200
+        state = {}
+        assert c.records_from_percent({}, Page(), {}, state, now) == {"records": 2, "recordsTried": 3, "recordsLeft": 2}
+        assert sent == [("x1", "record"), ("x2", "record")] and ("author", "张三") in asked and "docId=x2" in Page.opened[1]
+        assert [u[-2:] for u in state["recordMisses"]] == ["x3"]
+        c.missing_shots = lambda cfg: [post("x3")]
+        assert c.records_from_percent({}, Page(), {}, state, now + 3600_000)["recordsTried"] == 0
+        assert c.records_from_percent({}, Page(), {}, state, now + 13 * 3600_000)["recordsTried"] == 1
+    finally:
+        c.missing_shots, c.percent_query, c.card_picture, c.send_picture = saved
+
+
+def test_xhs_pictures():
+    """小红书 notes 百分点 lacks: two a round, each tried once in two days."""
+    now = 1_798_780_000_000
+    url = lambda n: f"https://xiaohongshu.com/explore/{n * 24}"
+    sent, searched = [], []
+    saved = c.missing_shots, c.search_xhs, c.xhs_note_body, c.card_picture, c.send_picture, c.time.sleep
+    try:
+        c.missing_shots = lambda cfg: [{"url": url(n), "title": "孙宇晨", "platform": "小红书"} for n in "abcd"]
+        c.search_xhs = lambda page, text: searched.append(text) or [{"noteId": "a" * 24, "token": "t"}]
+        c.xhs_note_body, c.card_picture, c.time.sleep = lambda *a: "正文", lambda *a: b"jpeg", lambda _: None
+        c.send_picture = lambda cfg, u, status, image: sent.append((u, status)) or 200
+        state = {"recordMisses": {url(n): now for n in "abc"}}
+        assert c.xhs_pictures({}, None, state, now) == {"found": 1, "shots": 1, "errors": []}
+        assert sent == [(url("a"), "ok")] and len(searched) == 2
+        c.xhs_pictures({}, None, state, now + 7200_000)
+        assert len(searched) == 3  # only c is left; d was not looked up in 百分点 yet
+    finally:
+        c.missing_shots, c.search_xhs, c.xhs_note_body, c.card_picture, c.send_picture, c.time.sleep = saved
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

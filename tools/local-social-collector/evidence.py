@@ -50,14 +50,14 @@ NOT_FOUND = re.compile(r"^\s*(404|not found)\b|404 not found|page not found", re
 SELECTORS = {
     "X": "article",
     "微博": ".card.m-panel, .card9, .weibo-main, article",
-    "头条": ".article-content, .wtt-content, .video-content, article",
+    "头条": ".article-content, .wtt-content, .video-content, .video-detail-container .left-content, article",
     "微信公众号": "#js_article, #img-content",
     "知乎": ".QuestionAnswer-content, .Post-Main, article",
 }
 TEXT_PLATFORMS = ("微博", "头条")  # whose posts can be complained about: the review reads the whole post
 MAX_TEXT = 3000
 # Login prompts and QR codes float over the post; a floating element that holds the post itself stays.
-HIDE_FLOATING = """() => { const all = document.body.innerText.length || 1; document.querySelectorAll('body *').forEach(e => {
+HIDE_FLOATING = """() => { document.querySelectorAll('xg-gesture-tips').forEach(e => e.remove()); const all = document.body.innerText.length || 1; document.querySelectorAll('body *').forEach(e => {
   const s = getComputedStyle(e); const floats = s.position === 'fixed' || (s.position === 'absolute' && Number(s.zIndex) >= 999);
   if (floats && e.innerText.length < all * 0.3 && !e.querySelector('video')) e.style.setProperty('display', 'none', 'important'); }); }"""
 

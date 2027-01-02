@@ -11,7 +11,7 @@ import { storeMarketRows, type D1Like } from "../server/market";
 import { parseIndustryBatch } from "../server/industry-calc";
 import { parseIndustryMetrics, parseIndustrySnapshot } from "../server/industry-metrics";
 import { storeIndustryItems, type D1Like as IndustryD1 } from "../server/industry";
-import { listSpecialTasks, parseSpecialResult, saveSpecialResult, SHOT_NAME, shotFile, type SpecialD1 } from "../server/special-auto";
+import { listMissingShots, listSpecialTasks, parseSpecialResult, saveSpecialResult, SHOT_NAME, shotFile, type SpecialD1 } from "../server/special-auto";
 import { ledgerEntries, ledgerTopics, parseDriveLinks, saveDriveLinks } from "../server/special-ledger";
 import { ACCOUNTS_KEY, claimComplaints, complaintQueue, parseAccounts, parseComplaintResult, saveComplaintResult, savePostText } from "../server/special-complaints";
 import { rushWork, startMessages } from "../server/special-rush";
@@ -275,6 +275,9 @@ export default {
       const limit = Math.min(250, Math.max(1, Number(new URL(request.url).searchParams.get("limit")) || 40));
       return Response.json({ tasks: await listSpecialTasks(env.HYPERDRIVE as unknown as SpecialD1, limit) });
     }
+    if (path === "/special/missing" && request.method === "GET") {
+      return Response.json({ posts: await listMissingShots(env.HYPERDRIVE as unknown as SpecialD1) });
+    }
     if (path === "/special/rush" && (request.method === "GET" || request.method === "POST")) {
       // A topic opened by hand: the Mac looks every minute, takes the work with a POST, and says when its pictures are in.
       const client = env.HYPERDRIVE as unknown as SpecialD1;
@@ -367,7 +370,7 @@ export default {
         const size = Number(request.headers.get("content-length") || 0);
         if (!env.EVIDENCE) return Response.json({ error: "Evidence storage missing" }, { status: 503 });
         if (request.headers.get("content-type") !== "image/jpeg" || size < 1000 || size > MAX_SHOT_BYTES) return Response.json({ error: "Invalid screenshot" }, { status: 400 });
-        file = shotFile(result.url, now);
+        file = shotFile(result.url, now, result.status === "record");
         await env.EVIDENCE.put(`special/${file}`, request.body, { httpMetadata: { contentType: "image/jpeg" } });
       }
       return Response.json(await saveSpecialResult(env.HYPERDRIVE as unknown as SpecialD1, result, file, now));

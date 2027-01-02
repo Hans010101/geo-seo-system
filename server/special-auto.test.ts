@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   authorLabel, collectSpecialEntries, establishTopic, listSpecialTasks, matchesRule, parseRuleText, parseSpecialResult, platformLabel, postKey,
-  runSpecialRound, saveSpecialResult, setTopicStatus, shotFile, SHOT_NAME, topicsFor, updateTopicWords, type SpecialD1,
+  listMissingShots, runSpecialRound, saveSpecialResult, setTopicStatus, shotFile, SHOT_NAME, topicsFor, updateTopicWords, type SpecialD1,
 } from "./special-auto";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 
@@ -178,6 +178,26 @@ describe("evidence and dead links", () => {
     expect(t.entry()[0]).toMatchObject({ linkStatus: "valid", evidenced: 0, shotTries: 3 });
     expect(await listSpecialTasks(t.client, 10, NOW + 6 * H)).toEqual([]);
     expect(await listSpecialTasks(t.client, 10, NOW + 25 * H)).toEqual([{ url: t.url, platform: "X", shot: true }]);
+  });
+  it("takes 百分点's record where the site asks for a human, and the post itself replaces it later", async () => {
+    const t = await one();
+    expect(await listMissingShots(t.client)).toEqual([]);
+    for (let i = 0; i < 2; i++) await saveSpecialResult(t.client, { url: t.url, status: "wall", shot: false }, null, NOW + i * 2 * H);
+    expect(await listMissingShots(t.client)).toEqual([]); // X opens on a later try more often than not
+    t.rows("UPDATE specialEntries SET platform = '微信公众号' RETURNING seq");
+    expect(await listMissingShots(t.client)).toMatchObject([{ url: t.url, platform: "微信公众号" }]);
+    const record = shotFile(t.url, NOW, true);
+    expect(record).toMatch(/-r\.jpg$/);
+    expect(record).toMatch(SHOT_NAME);
+    expect(await saveSpecialResult(t.client, parseSpecialResult(encodeURIComponent(JSON.stringify({ url: t.url, status: "record", shot: true }))), record, NOW + 3 * H)).toEqual({ updated: 2 });
+    expect(t.entry()[0]).toMatchObject({ linkStatus: "valid", evidenced: 1, screenshotUrl: `/api/special/shot/${record}`, shotTries: 2 });
+    expect(await listMissingShots(t.client)).toEqual([]);
+    expect(await listSpecialTasks(t.client, 10, NOW + 4 * H)).toEqual([{ url: t.url, platform: "微信公众号", shot: true }]);
+    const own = shotFile(t.url, NOW + 4 * H);
+    await saveSpecialResult(t.client, { url: t.url, status: "ok", shot: true }, own, NOW + 4 * H);
+    expect(t.entry()[0].screenshotUrl).toBe(`/api/special/shot/${own}`);
+    await saveSpecialResult(t.client, { url: t.url, status: "record", shot: true }, record, NOW + 5 * H);
+    expect(t.entry()[0].screenshotUrl).toBe(`/api/special/shot/${own}`);
   });
   it("believes a deletion notice at once, a bare 404 only the second time in a row", async () => {
     const t = await one();

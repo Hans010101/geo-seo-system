@@ -275,7 +275,7 @@ export async function listSpecialTasks(client: SpecialD1, limit: number, now = D
   const within = rush ? ` AND t.slug IN (${rush.map(s => `'${s.replace(/[^\w-]/g, "")}'`).join(", ")})` : "";
   const base = `FROM specialEntries e JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
     WHERE e.url IS NOT NULL AND e.url != '' AND e.linkStatus = 'valid'${within}`;
-  const shots = await client.prepare(`SELECT e.url, MIN(e.platform) platform ${base} AND e.evidenced = 0 AND COALESCE(e.shotTries, 0) < ?
+  const shots = await client.prepare(`SELECT e.url, MIN(e.platform) platform ${base} AND (e.evidenced = 0 OR e.screenshotFile LIKE '%-r.jpg') AND COALESCE(e.shotTries, 0) < ?
       AND COALESCE(e.checkedAt, 0) < ? GROUP BY e.url ORDER BY MAX(COALESCE(e.publishedAt, 0)) DESC LIMIT ?`)
     .bind(MAX_SHOT_TRIES, now - 3_600_000, limit).all<{ url: string; platform: string }>();
   // 微博/头条 posts whose full text the complaint review still needs.
@@ -304,22 +304,42 @@ export async function listSpecialTasks(client: SpecialD1, limit: number, now = D
 /**
  * ok: the post is there. gone: the page itself says it was deleted. missing: a bare 404 (believed the second time).
  * wall: login or verification page. error: did not load. A wall or an error never marks a post dead.
+ * record: a picture of 百分点's record of the post; says nothing about the link.
  */
-export type SpecialResult = { url: string; status: "ok" | "gone" | "missing" | "wall" | "error"; shot: boolean };
+export type SpecialResult = { url: string; status: "ok" | "gone" | "missing" | "wall" | "error" | "record"; shot: boolean };
 
 export function parseSpecialResult(header: string | null): SpecialResult {
   const v = JSON.parse(decodeURIComponent(header || "")) as Record<string, unknown>;
   if (typeof v.url !== "string" || !/^https?:\/\//.test(v.url) || v.url.length > 2048) throw new Error("Invalid url");
-  if (typeof v.status !== "string" || !["ok", "gone", "missing", "wall", "error"].includes(v.status)) throw new Error("Invalid status");
+  if (typeof v.status !== "string" || !["ok", "gone", "missing", "wall", "error", "record"].includes(v.status)) throw new Error("Invalid status");
   return { url: v.url, status: v.status as SpecialResult["status"], shot: v.shot === true };
 }
 
-export const shotFile = (url: string, now: number) =>
-  `${new Date(now + BJ).toISOString().slice(0, 16).replace(/[-:T]/g, "")}-${createHash("sha256").update(url).digest("hex").slice(0, 24)}.jpg`;
-export const SHOT_NAME = /^\d{12}-[0-9a-f]{24}\.jpg$/;
+/** -r marks a picture of 百分点's own record of the post, taken where the site itself asks for a human. */
+export const shotFile = (url: string, now: number, record = false) =>
+  `${new Date(now + BJ).toISOString().slice(0, 16).replace(/[-:T]/g, "")}-${createHash("sha256").update(url).digest("hex").slice(0, 24)}${record ? "-r" : ""}.jpg`;
+export const SHOT_NAME = /^\d{12}-[0-9a-f]{24}(-r)?\.jpg$/;
+const ORIGINAL = "evidenced = 1 AND COALESCE(screenshotFile, '') NOT LIKE '%-r.jpg'";
+
+export type MissingShot = { url: string; platform: string; title: string; author: string | null; publishedAt: number };
+
+/** Posts the signed-out browser could not photograph: the Mac takes 百分点's record of them instead. 微博/头条/X usually open on a later try. */
+export async function listMissingShots(client: SpecialD1, limit = 200): Promise<MissingShot[]> {
+  const rows = await client.prepare(`SELECT e.url, MIN(e.platform) platform, MIN(e.title) title, MAX(e.author) author, MAX(e.publishedAt) publishedAt
+      FROM specialEntries e JOIN specialTopics t ON t.slug = e.topicSlug AND t.status = 'active'
+      WHERE e.url IS NOT NULL AND e.url != '' AND e.linkStatus = 'valid' AND e.evidenced = 0 AND e.publishedAt > 0
+        AND COALESCE(e.shotTries, 0) >= CASE WHEN e.platform IN ('微博', '头条', 'X') THEN ${MAX_SHOT_TRIES} ELSE 1 END
+      GROUP BY e.url ORDER BY MAX(e.publishedAt) DESC LIMIT ?`).bind(limit).all<MissingShot>();
+  return rows.results;
+}
 
 /** Applies one result to every entry of that post, in all topics. `file` is the stored screenshot, if one came along. */
 export async function saveSpecialResult(client: SpecialD1, r: SpecialResult, file: string | null, now = Date.now()) {
+  if (r.status === "record") {
+    const res = file ? await client.prepare(`UPDATE specialEntries SET screenshotUrl = ?, screenshotFile = ?, evidenced = 1, updatedAt = ? WHERE url = ? AND evidenced = 0`)
+      .bind(`/api/special/shot/${file}`, file, now, r.url).run() : null;
+    return { updated: res?.meta?.changes ?? 0 };
+  }
   const sets = ["checkedAt = ?", "updatedAt = ?"];
   const args: unknown[] = [now, now];
   if (r.status === "ok") sets.push("deadHits = 0");
@@ -329,12 +349,13 @@ export async function saveSpecialResult(client: SpecialD1, r: SpecialResult, fil
       `deadAt = CASE WHEN ${dead} THEN ? ELSE deadAt END`, "deadHits = COALESCE(deadHits, 0) + 1");
     args.push(day(now), now);
   }
-  // The deleted-post page counts as evidence too, but never replaces a picture of the post itself.
+  // The deleted-post page counts as evidence too, but never replaces a picture of the post; the post itself replaces 百分点's record.
   if (file && (r.status === "ok" || r.status === "gone")) {
-    sets.push("screenshotUrl = CASE WHEN evidenced = 1 THEN screenshotUrl ELSE ? END", "screenshotFile = CASE WHEN evidenced = 1 THEN screenshotFile ELSE ? END", "evidenced = 1");
+    const keep = r.status === "ok" ? ORIGINAL : "evidenced = 1";
+    sets.push(`screenshotUrl = CASE WHEN ${keep} THEN screenshotUrl ELSE ? END`, `screenshotFile = CASE WHEN ${keep} THEN screenshotFile ELSE ? END`, "evidenced = 1");
     args.push(`/api/special/shot/${file}`, file);
   } else {
-    sets.push("shotTries = CASE WHEN evidenced = 1 THEN shotTries ELSE COALESCE(shotTries, 0) + 1 END");
+    sets.push(`shotTries = CASE WHEN ${ORIGINAL} THEN shotTries ELSE COALESCE(shotTries, 0) + 1 END`);
   }
   const res = await client.prepare(`UPDATE specialEntries SET ${sets.join(", ")} WHERE url = ? AND linkStatus = 'valid'`).bind(...args, r.url).run();
   return { updated: res.meta?.changes ?? 0 };
