@@ -32,6 +32,7 @@ const SentimentPenetration = lazy(() => import("./pages/SentimentPenetration"));
 const MonitorReports = lazy(() => import("./pages/MonitorReports"));
 const ConfigMonitorKeywords = lazy(() => import("./pages/ConfigMonitorKeywords"));
 const OperationsCenter = lazy(() => import("./pages/OperationsCenter"));
+const SpecialReports = lazy(() => import("./pages/SpecialReports"));
 const ReportsCenter = lazy(() => import("./pages/ReportsCenter"));
 
 function Router() {
@@ -49,6 +50,7 @@ function Router() {
           <Route path="/external" component={ExternalMonitor} />
           <Route path="/external/percent" component={ExternalMonitor} />
           <Route path="/market" component={MarketLinkage} />
+          <Route path="/special-reports" component={SpecialReports} />
           <Route path="/industry-reports" component={IndustryReports} />
           <Route path="/industry" component={IndustryTrends} />
           <Route path="/industry/weekly/:id" component={IndustryTrends} />

@@ -3,7 +3,7 @@ import { trpc } from "@/lib/trpc";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ArrowRight, BarChart3, ClipboardList, FileSpreadsheet, FileText, Globe2 } from "lucide-react";
+import { ArrowRight, BarChart3, ClipboardList, FileSpreadsheet, FileText, Globe2, ShieldCheck } from "lucide-react";
 import { reportKindLabel } from "@shared/report-period";
 
 function dateTime(value?: number | Date | string | null) {
@@ -15,6 +15,8 @@ export default function ReportsCenter() {
   const { data: sentimentReports } = trpc.monitor.listReports.useQuery({ limit: 5 });
   const { data: geoReports } = trpc.weeklyReports.list.useQuery({ limit: 5 });
   const { data: industryReports } = trpc.industry.reportList.useQuery(undefined, { staleTime: 60_000 });
+
+  const { data: specialWeeks } = trpc.special.reportWeeks.useQuery(undefined, { staleTime: 60_000 });
 
   return (
     <div className="space-y-6">
@@ -56,15 +58,26 @@ export default function ReportsCenter() {
             <div className="divide-y">{industryReports?.length ? industryReports.slice(0, 5).map(report => <ReportRow key={report.id} href={`/industry-reports?id=${report.id}`} period={report.reportPeriod} generatedAt={report.generatedAt} kind={report.kind} />) : <Empty />}</div>
           </CardContent>
         </Card>
+
+        <Card>
+          <CardHeader className="flex-row items-center justify-between space-y-0">
+            <div className="flex items-center gap-3"><div className="rounded-lg bg-primary/10 p-2 text-primary"><ShieldCheck className="h-5 w-5" /></div><CardTitle className="text-base">专项报告</CardTitle></div>
+            <Button variant="outline" size="sm" asChild><Link href="/special-reports">打开 <ArrowRight className="ml-1 h-3.5 w-3.5" /></Link></Button>
+          </CardHeader>
+          <CardContent>
+            <div className="mb-4 flex gap-2"><Badge variant="secondary" className="gap-1 font-normal"><FileSpreadsheet className="h-3 w-3" />Excel</Badge></div>
+            <div className="divide-y">{specialWeeks?.length ? specialWeeks.slice(0, 5).map(w => <ReportRow key={w.reportPeriod} href={`/special-reports?period=${encodeURIComponent(w.reportPeriod)}`} period={w.reportPeriod} note={`台账 ${w.sum.added} · 失效 ${w.sum.dead} · 取证 ${w.sum.evidenced} · 投诉 ${w.sum.complaints}`} kind="周报" />) : <Empty />}</div>
+          </CardContent>
+        </Card>
       </section>
     </div>
   );
 }
 
-function ReportRow({ href, period, generatedAt, kind }: { href: string; period: string; generatedAt?: number | Date | string | null; kind: string }) {
+function ReportRow({ href, period, generatedAt, note, kind }: { href: string; period: string; generatedAt?: number | Date | string | null; note?: string; kind: string }) {
   return (
     <Link href={href} className="group -mx-2 flex items-center justify-between gap-4 rounded-md px-2 py-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-      <div><p className="text-sm font-medium group-hover:underline">{period}</p><p className="mt-1 text-xs text-muted-foreground">{dateTime(generatedAt)}</p></div>
+      <div><p className="text-sm font-medium group-hover:underline">{period}</p><p className="mt-1 text-xs text-muted-foreground">{note ?? dateTime(generatedAt)}</p></div>
       <span className="flex items-center gap-2"><Badge variant="outline">{kind}</Badge><ArrowRight className="h-3.5 w-3.5 text-muted-foreground" /></span>
     </Link>
   );

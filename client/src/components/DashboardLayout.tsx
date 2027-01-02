@@ -71,7 +71,7 @@ const primaryGroups: NavGroup[] = [
   {
     icon: Newspaper, label: "报告中心", tabs: [
       { label: "早晚报", path: "/briefs", prefixes: ["/briefs/"] },
-      { label: "周月报", path: "/report-center", prefixes: ["/reports", "/sentiment-monitor/reports", "/industry-reports"] },
+      { label: "周月报", path: "/report-center", prefixes: ["/reports", "/sentiment-monitor/reports", "/industry-reports", "/special-reports"] },
     ],
   },
   {

@@ -3239,6 +3239,10 @@ const industryRouter = router({
 // ==================== App Router ====================
 const specialWords = z.string().max(1000).refine(v => parseRuleText(v).length > 0, "请至少填写一个两个字以上的关键词");
 const complaintSelection = z.object({ slug: z.string().max(80), seqs: z.array(z.number().int().positive()).min(1).max(MAX_PER_CONFIRM) });
+const specialPeriod = z.object({ reportPeriod: z.string().max(40).refine(v => {
+  const dates = /^(\S+) ~ (\S+)$/.exec(v);
+  return !!dates && reportDateRangeSchema.safeParse({ startDate: dates[1], endDate: dates[2] }).success;
+}, "请选择有效的起止日期") });
 const specialRouter = router({
   overview: protectedProcedure.query(async () => {
     const { listSpecialTopics, specialDashboard } = await import("./special-topics");
@@ -3253,6 +3257,9 @@ const specialRouter = router({
     const { listSpecialReviews } = await import("./special-topics");
     return listSpecialReviews(input.slug);
   }),
+  reportWeeks: protectedProcedure.query(async () => (await import("./special-weekly")).specialReportWeeks()),
+  report: protectedProcedure.input(specialPeriod).query(async ({ input }) => (await import("./special-weekly")).specialReport(input.reportPeriod)),
+  reportEntries: protectedProcedure.input(specialPeriod).query(async ({ input }) => (await import("./special-weekly")).specialReportEntries(input.reportPeriod)),
   preview: adminProcedure.input(z.object({ words: specialWords, slug: z.string().max(80).optional() })).query(async ({ input }) => {
     const { specialAdmin } = await import("./special-topics");
     return specialAdmin.preview(input.words, input.slug);
